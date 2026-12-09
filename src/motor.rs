@@ -150,21 +150,59 @@ pub fn naplo_elnemitas() {
     whisper_rs::install_logging_hooks();
 }
 
+/// Új szegmens érkezésekor hívott függvény (élő megjelenítéshez).
+pub type SzegmensFv = Arc<dyn Fn(Szegmens) + Send + Sync>;
+/// Százalékos haladás (0–100) jelzése.
+pub type HaladasFv = Arc<dyn Fn(i32) + Send + Sync>;
+
 /// Átírja a hangot szöveggé.
 ///
+/// Először a grafikus egységen (Metal) próbálja, mert az sokkal gyorsabb. Ha ott
+/// hiba történik (pl. virtuális gépen, vagy kevés a grafikus memória), magától
+/// újrakezdi a processzoron. Ilyenkor előtte meghívja az `elolrol` függvényt,
+/// hogy a felület törölhesse a félkész eredményt.
+///
 /// * `nyelv`: pl. "hu", "en", vagy "auto" (automatikus felismerés)
-/// * `uj_szegmens`: minden elkészült szegmensnél meghívódik (élő megjelenítéshez)
-/// * `haladas`: százalékos haladás 0–100
 /// * `leallitas`: ha igazra vált, az átírás megszakad
+///
+/// Visszaadja a szegmenseket, és hogy a grafikus egységen futott-e.
 pub fn atiras(
     modell: &Path,
     hang: &[f32],
     nyelv: &str,
-    uj_szegmens: impl FnMut(Szegmens) + 'static,
-    haladas: impl FnMut(i32) + 'static,
+    uj_szegmens: SzegmensFv,
+    haladas: HaladasFv,
+    elolrol: impl Fn(),
+    leallitas: Arc<AtomicBool>,
+) -> Result<(Vec<Szegmens>, bool), String> {
+    let gpu_elerheto = cfg!(target_os = "macos");
+    if gpu_elerheto {
+        match egy_futas(modell, hang, nyelv, true, uj_szegmens.clone(), haladas.clone(), leallitas.clone()) {
+            Ok(sz) => return Ok((sz, true)),
+            Err(e) => {
+                if leallitas.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+                eprintln!("A grafikus gyorsítás nem sikerült ({e}), újrakezdés a processzoron.");
+                elolrol();
+            }
+        }
+    }
+    egy_futas(modell, hang, nyelv, false, uj_szegmens, haladas, leallitas).map(|sz| (sz, false))
+}
+
+fn egy_futas(
+    modell: &Path,
+    hang: &[f32],
+    nyelv: &str,
+    gpu: bool,
+    uj_szegmens: SzegmensFv,
+    haladas: HaladasFv,
     leallitas: Arc<AtomicBool>,
 ) -> Result<Vec<Szegmens>, String> {
-    let ctx = WhisperContext::new_with_params(modell, WhisperContextParameters::default())
+    let mut cparam = WhisperContextParameters::default();
+    cparam.use_gpu(gpu);
+    let ctx = WhisperContext::new_with_params(modell, cparam)
         .map_err(|e| format!("Nem sikerült betölteni a modellt: {e}"))?;
     let mut allapot = ctx
         .create_state()
@@ -186,7 +224,6 @@ pub fn atiras(
     p.set_print_special(false);
     p.set_print_timestamps(false);
 
-    let mut uj_szegmens = uj_szegmens;
     p.set_segment_callback_safe(move |d: whisper_rs::SegmentCallbackData| {
         let szoveg = d.text.trim().to_string();
         if !szoveg.is_empty() {
@@ -197,7 +234,7 @@ pub fn atiras(
             });
         }
     });
-    p.set_progress_callback_safe(haladas);
+    p.set_progress_callback_safe(move |x: i32| haladas(x));
     let leall = leallitas.clone();
     p.set_abort_callback_safe(move || leall.load(Ordering::Relaxed));
 

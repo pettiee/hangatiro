@@ -23,14 +23,18 @@ jobs:
         run: sh app-keszites.sh
 
       - name: Próba-átírás valódi hanggal
+        shell: bash -euo pipefail {0}
         run: |
           # angol próbamondat a Mac beépített felolvasójával, m4a-ba alakítva
           say -o proba.wav --data-format=LEI16@22050 "Hello, this is a test of the transcription program. The weather is nice today."
           afconvert proba.wav proba.m4a -f m4af -d aac
           # a legkisebb modell (75 MB) elég a működés ellenőrzéséhez
           curl -sL -o tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
-          "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en | tee atirat.txt
-          grep -qi "test" atirat.txt && grep -qi "weather" atirat.txt
+          "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en > atirat.txt
+          echo "--- átirat ---"; cat atirat.txt
+          # a lépés csak akkor sikeres, ha a szövegben tényleg benne vannak a kimondott szavak
+          grep -qi "test" atirat.txt || { echo "HIBA: hiányzik a 'test' szó"; exit 1; }
+          grep -qi "weather" atirat.txt || { echo "HIBA: hiányzik a 'weather' szó"; exit 1; }
           echo "A próba-átírás sikerült."
 
       - name: Becsomagolás zipbe

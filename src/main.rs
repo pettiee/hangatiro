@@ -43,6 +43,8 @@ struct Kozos {
     hiba: Option<String>,
     kezdes: Option<Instant>,
     idotartam_mp: Option<f32>,
+    /// a grafikus egységen futott-e az utolsó átírás
+    gpu: Option<bool>,
 }
 
 struct Alkalmazas {
@@ -68,6 +70,7 @@ impl Alkalmazas {
                 hiba: None,
                 kezdes: None,
                 idotartam_mp: None,
+                gpu: None,
             })),
             leallitas: Arc::new(AtomicBool::new(false)),
             uzenet: None,
@@ -105,6 +108,7 @@ impl Alkalmazas {
                 k.fajl = fajl.clone();
                 k.szegmensek.clear();
                 k.idotartam_mp = None;
+                k.gpu = None;
             }
             k.munka = if modellek::letoltve(&modellek::MODELLEK[self.modell]) {
                 Munka::Betoltes
@@ -224,17 +228,24 @@ fn hatter_munka(
     // 3. átírás, a szegmensek menet közben jelennek meg
     let (k_szeg, c_szeg) = (kozos.clone(), ctx.clone());
     let (k_hal, c_hal) = (kozos.clone(), ctx.clone());
-    let vegleges = motor::atiras(
+    let k_ujra = kozos.clone();
+    let (vegleges, gpu) = motor::atiras(
         &modellek::utvonal(modell),
         &hang,
         nyelv,
-        move |s| {
+        Arc::new(move |s| {
             k_szeg.lock().unwrap().szegmensek.push(s);
             c_szeg.request_repaint();
-        },
-        move |p| {
+        }),
+        Arc::new(move |p| {
             k_hal.lock().unwrap().munka = Munka::Atiras { szazalek: p };
             c_hal.request_repaint();
+        }),
+        move || {
+            // a grafikus gyorsítás nem sikerült: újrakezdés a processzoron
+            let mut k = k_ujra.lock().unwrap();
+            k.szegmensek.clear();
+            k.munka = Munka::Atiras { szazalek: 0 };
         },
         leallitas.clone(),
     )?;
@@ -242,6 +253,7 @@ fn hatter_munka(
     let mut k = kozos.lock().unwrap();
     k.szegmensek = vegleges;
     k.idotartam_mp = k.kezdes.map(|t| t.elapsed().as_secs_f32());
+    k.gpu = Some(gpu);
     Ok(())
 }
 
@@ -265,7 +277,7 @@ impl eframe::App for Alkalmazas {
         }
 
         let dolgozik = self.dolgozik();
-        let (munka, fajl, hossz_ms, szegmensek, hiba, kezdes, idotartam) = {
+        let (munka, fajl, hossz_ms, szegmensek, hiba, kezdes, idotartam, gpu) = {
             let k = self.kozos.lock().unwrap();
             (
                 k.munka.clone(),
@@ -275,6 +287,7 @@ impl eframe::App for Alkalmazas {
                 k.hiba.clone(),
                 k.kezdes,
                 k.idotartam_mp,
+                k.gpu,
             )
         };
 
@@ -400,7 +413,12 @@ impl eframe::App for Alkalmazas {
                         let nev = fajl.as_ref().and_then(|f| f.file_name()).and_then(|s| s.to_str()).unwrap_or("");
                         ui.label(RichText::new(nev).strong());
                         if let Some(mp) = idotartam {
-                            ui.label(RichText::new(format!("· {} hang, {:.0} mp alatt átírva", motor::rovid_ido(hossz_ms), mp)).weak());
+                            let mod_ = match gpu {
+                                Some(true) => ", grafikus gyorsítással",
+                                Some(false) => ", processzoron",
+                                None => "",
+                            };
+                            ui.label(RichText::new(format!("· {} hang, {:.0} mp alatt átírva{mod_}", motor::rovid_ido(hossz_ms), mp)).weak());
                         }
                     });
                     ui.add_space(4.0);
@@ -461,8 +479,9 @@ fn main() -> eframe::Result {
         });
         eprintln!("Hang betöltve: {:.2} mp", hang.len() as f64 / motor::MINTAVETEL as f64);
         let nyelv: &'static str = Box::leak(nyelv.into_boxed_str());
-        match motor::atiras(Path::new(&args[2]), &hang, nyelv, |_| {}, |_| {}, Arc::new(AtomicBool::new(false))) {
-            Ok(sz) if !sz.is_empty() => {
+        match motor::atiras(Path::new(&args[2]), &hang, nyelv, Arc::new(|_| {}), Arc::new(|_| {}), || {}, Arc::new(AtomicBool::new(false))) {
+            Ok((sz, gpu)) if !sz.is_empty() => {
+                eprintln!("Átírva {}.", if gpu { "a grafikus egységen (Metal)" } else { "a processzoron" });
                 print!("{}", motor::idobelyeges_szoveg(&sz));
                 std::process::exit(0)
             }
