@@ -11,6 +11,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod beallitasok;
+mod forditas;
 mod groq;
 mod lejatszo;
 mod modellek;
@@ -45,6 +46,15 @@ enum Munka {
     YouTube { szoveg: String, szazalek: f32 },
     Betoltes,
     Atiras { szazalek: i32 },
+    Forditas { szazalek: i32 },
+}
+
+/// Mit mutasson az átirat, a mentés és a lejátszó.
+#[derive(Clone, Copy, PartialEq)]
+enum Nezet {
+    Eredeti,
+    Forditas,
+    Mindketto,
 }
 
 /// Honnan származik az átírt hang.
@@ -99,6 +109,25 @@ struct Kozos {
     idotartam_mp: Option<f32>,
     /// hogyan készült az utolsó átírás (pl. „grafikus gyorsítással”, „a Groqnál”)
     hogyan: Option<&'static str>,
+    /// a fordítás: célnyelv indexe és a lefordított szegmensek (ugyanazokkal az időbélyegekkel)
+    forditas: Option<(usize, Vec<Szegmens>)>,
+    nezet: Nezet,
+}
+
+impl Kozos {
+    /// A kiválasztott nézet szerinti szegmensek (megjelenítéshez, mentéshez, lejátszáshoz).
+    fn megjelenitett(&self) -> Vec<Szegmens> {
+        match (&self.forditas, self.nezet) {
+            (Some((_, f)), Nezet::Forditas) if !f.is_empty() => {
+                // fordítás közben a még le nem fordított rész eredetiben látszik
+                let mut v = f.clone();
+                v.extend(self.szegmensek.iter().skip(f.len()).cloned());
+                v
+            }
+            (Some((_, f)), Nezet::Mindketto) => forditas::ketnyelvu(&self.szegmensek, f),
+            _ => self.szegmensek.clone(),
+        }
+    }
 }
 
 /// Mivel írjuk át a hangot.
@@ -138,6 +167,8 @@ impl Alkalmazas {
                 kezdes: None,
                 idotartam_mp: None,
                 hogyan: None,
+                forditas: None,
+                nezet: Nezet::Eredeti,
             })),
             leallitas: Arc::new(AtomicBool::new(false)),
             uzenet: None,
@@ -153,6 +184,12 @@ impl Alkalmazas {
             let t = ["Szia, ez egy próbafelvétel a hangátíró programhoz.", "Holnap délelőtt tízkor megyek a fogorvoshoz, utána bevásárlás.", "Ne felejtsem el felhívni Pétert a vízszerelő ügyében.", "A jelentést péntekig kell leadni, kb. két óra munka.", "Ennyi volt, köszönöm."];
             for (i, s) in t.iter().enumerate() {
                 k.szegmensek.push(Szegmens { kezdet_ms: i as i64 * 19_000, veg_ms: i as i64 * 19_000 + 15_000, szoveg: s.to_string() });
+            }
+            if std::env::var_os("HANGATIRO_DEMO_FORDITAS").is_some() {
+                let en = ["Hi, this is a test recording for the transcription app.", "Tomorrow at ten in the morning I'm going to the dentist, then shopping.", "Don't forget to call Péter about the plumber.", "The report is due Friday, about two hours of work.", "That's all, thank you."];
+                let f = k.szegmensek.iter().zip(en).map(|(s, e)| Szegmens { szoveg: e.to_string(), ..s.clone() }).collect();
+                k.forditas = Some((0, f));
+                k.nezet = Nezet::Mindketto;
             }
         }
         app
@@ -195,6 +232,8 @@ impl Alkalmazas {
                 k.szegmensek.clear();
                 k.idotartam_mp = None;
                 k.hogyan = None;
+                k.forditas = None;
+                k.nezet = Nezet::Eredeti;
             }
             k.munka = match &feldolgozo {
                 Feldolgozo::Helyi { modell } if !modellek::letoltve(&modellek::MODELLEK[*modell]) => {
@@ -249,7 +288,7 @@ impl Alkalmazas {
     fn lejatszas(&mut self) {
         let (forras, pillanatkep) = {
             let k = self.kozos.lock().unwrap();
-            (k.forras.clone(), k.szegmensek.clone())
+            (k.forras.clone(), k.megjelenitett())
         };
         let Some(forras) = forras else { return };
         let media = match &forras {
@@ -268,7 +307,7 @@ impl Alkalmazas {
         let adat: lejatszo::Adatforras = Arc::new(move || {
             let k = kozos.lock().unwrap();
             if k.forras.as_ref() == Some(&f2) {
-                (k.szegmensek.clone(), k.munka == Munka::Semmi)
+                (k.megjelenitett(), k.munka == Munka::Semmi)
             } else {
                 (pillanatkep.clone(), true)
             }
@@ -282,10 +321,74 @@ impl Alkalmazas {
         }
     }
 
+    /// Az átirat lefordítása a háttérben.
+    fn forditas_inditas(&mut self, ctx: &egui::Context) {
+        if self.dolgozik() {
+            return;
+        }
+        let cel = self.b.forditas_nyelv;
+        let eredeti = {
+            let mut k = self.kozos.lock().unwrap();
+            if k.szegmensek.is_empty() {
+                return;
+            }
+            k.hiba = None;
+            k.forditas = Some((cel, Vec::new()));
+            k.nezet = Nezet::Forditas;
+            k.munka = Munka::Forditas { szazalek: 0 };
+            k.szegmensek.clone()
+        };
+        self.uzenet = None;
+        self.leallitas.store(false, Ordering::Relaxed);
+        let kulcs = self.b.groq_kulcs.clone();
+        let (kozos, leallitas, ctx) = (self.kozos.clone(), self.leallitas.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let (k1, c1) = (kozos.clone(), ctx.clone());
+            let (k2, c2) = (kozos.clone(), ctx.clone());
+            let eredmeny = forditas::forditas(
+                &kulcs,
+                &eredeti,
+                forditas::NYELVEK[cel].1,
+                Arc::new(move |s| {
+                    if let Some((_, f)) = &mut k1.lock().unwrap().forditas {
+                        f.push(s);
+                    }
+                    c1.request_repaint();
+                }),
+                Arc::new(move |p| {
+                    k2.lock().unwrap().munka = Munka::Forditas { szazalek: p };
+                    c2.request_repaint();
+                }),
+                leallitas,
+            );
+            let mut k = kozos.lock().unwrap();
+            match eredmeny {
+                Ok(f) => k.forditas = Some((cel, f)),
+                Err(e) => {
+                    k.hiba = Some(e);
+                    // félkész fordítás nem marad meg
+                    k.forditas = None;
+                    k.nezet = Nezet::Eredeti;
+                }
+            }
+            k.munka = Munka::Semmi;
+            ctx.request_repaint();
+        });
+    }
+
     fn mentes(&mut self, kiterjesztes: &str, tartalom: String) {
         let (mappa, alapnev) = {
             let k = self.kozos.lock().unwrap();
-            k.forras.as_ref().map(Forras::mentes_hely).unwrap_or((None, "atirat".into()))
+            let (m, mut n) = k.forras.as_ref().map(Forras::mentes_hely).unwrap_or((None, "atirat".into()));
+            if let Some((ny, _)) = &k.forditas {
+                let nev = forditas::NYELVEK[*ny].0.split(' ').next().unwrap_or("").to_lowercase();
+                match k.nezet {
+                    Nezet::Forditas => n = format!("{n} ({nev})"),
+                    Nezet::Mindketto => n = format!("{n} (kétnyelvű)"),
+                    Nezet::Eredeti => {}
+                }
+            }
+            (m, n)
         };
         let mut dialog = rfd::FileDialog::new()
             .set_title("Átirat mentése")
@@ -540,13 +643,14 @@ impl eframe::App for Alkalmazas {
         }
 
         let dolgozik = self.dolgozik();
-        let (munka, forras, hossz_ms, szegmensek, hiba, kezdes, idotartam, hogyan) = {
+        let (munka, forras, hossz_ms, szegmensek, forditas_nyelve, hiba, kezdes, idotartam, hogyan) = {
             let k = self.kozos.lock().unwrap();
             (
                 k.munka.clone(),
                 k.forras.clone(),
                 k.hossz_ms,
-                k.szegmensek.clone(),
+                k.megjelenitett(),
+                k.forditas.as_ref().map(|(n, _)| *n),
                 k.hiba.clone(),
                 k.kezdes,
                 k.idotartam_mp,
@@ -622,6 +726,14 @@ impl eframe::App for Alkalmazas {
                                     self.leallitas.store(true, Ordering::Relaxed);
                                 }
                             }
+                            Munka::Forditas { szazalek } => {
+                                let ny = forditas_nyelve.map(|n| forditas::NYELVEK[n].0).unwrap_or("");
+                                ui.label(format!("Fordítás ({ny})…"));
+                                ui.add(egui::ProgressBar::new(*szazalek as f32 / 100.0).show_percentage().animate(true));
+                                if ui.button("Leállítás").clicked() {
+                                    self.leallitas.store(true, Ordering::Relaxed);
+                                }
+                            }
                             Munka::Betoltes => {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
@@ -687,6 +799,40 @@ impl eframe::App for Alkalmazas {
                         ui.checkbox(&mut self.b.idobelyegek, "Időbélyegek");
                         if let Some(u) = &self.uzenet {
                             ui.label(RichText::new(u).color(ZOLD));
+                        }
+                    });
+
+                    // ---- Fordítás ----
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_enabled_ui(!dolgozik, |ui| {
+                            ui.label("Fordítás:");
+                            egui::ComboBox::from_id_salt("forditas_nyelv")
+                                .selected_text(forditas::NYELVEK[self.b.forditas_nyelv.min(forditas::NYELVEK.len() - 1)].0)
+                                .show_ui(ui, |ui| {
+                                    for (i, (nev, _)) in forditas::NYELVEK.iter().enumerate() {
+                                        ui.selectable_value(&mut self.b.forditas_nyelv, i, *nev);
+                                    }
+                                });
+                            let felirat = if forditas_nyelve == Some(self.b.forditas_nyelv) { "Újrafordítás" } else { "Fordítás" };
+                            if ui
+                                .button(felirat)
+                                .on_hover_text("Mondatonként fordít, az időbélyegek megmaradnak. Groq API-kulcs kell hozzá.")
+                                .clicked()
+                            {
+                                self.forditas_inditas(&ctx);
+                            }
+                            if self.b.groq_kulcs.trim().is_empty() {
+                                ui.label(RichText::new("(Groq API-kulcs kell hozzá: Feldolgozás → Groq)").weak().size(12.5));
+                            }
+                        });
+                        if let Some(n) = forditas_nyelve {
+                            ui.add_space(12.0);
+                            let mut k = self.kozos.lock().unwrap();
+                            ui.label("Mutat:");
+                            ui.selectable_value(&mut k.nezet, Nezet::Eredeti, "Eredeti");
+                            ui.selectable_value(&mut k.nezet, Nezet::Forditas, forditas::NYELVEK[n].0.split(' ').next().unwrap_or(""));
+                            ui.selectable_value(&mut k.nezet, Nezet::Mindketto, "Mindkettő");
                         }
                     });
                     ui.add_space(6.0);
@@ -756,6 +902,25 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
         println!("{url}");
         std::thread::sleep(std::time::Duration::from_secs(120));
         return Some(0);
+    }
+    if args.get(1).map(String::as_str) == Some("--forditas-teszt") && args.len() >= 4 {
+        let cel = forditas::NYELVEK.iter().find(|(n, _)| *n == args[2]).map(|(_, e)| *e).unwrap_or("English");
+        let szeg: Vec<Szegmens> = args[3..]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Szegmens { kezdet_ms: i as i64 * 3000, veg_ms: i as i64 * 3000 + 2500, szoveg: t.clone() })
+            .collect();
+        let kulcs = std::env::var("GROQ_API_KEY").unwrap_or_default();
+        return Some(match forditas::forditas(&kulcs, &szeg, cel, Arc::new(|_| {}), Arc::new(|_| {}), Arc::new(AtomicBool::new(false))) {
+            Ok(f) => {
+                print!("{}", motor::srt(&forditas::ketnyelvu(&szeg, &f)));
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                4
+            }
+        });
     }
     let groq_mod = match args.get(1).map(String::as_str) {
         Some("--teszt") => false,

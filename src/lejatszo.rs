@@ -275,7 +275,7 @@ h1{font-size:20px;font-weight:650;margin:0 0 14px;letter-spacing:-.01em}
 .stage.hang audio{position:absolute;left:16px;right:16px;bottom:14px;width:calc(100% - 32px)}
 .cap{position:absolute;left:50%;transform:translateX(-50%);bottom:12%;max-width:86%;text-align:center;pointer-events:none;z-index:5;transition:opacity .15s}
 .stage.hang .cap{position:static;transform:none;max-width:90%;margin-bottom:60px}
-.cap span{display:inline;background:rgba(0,0,0,.72);color:#fff;font-size:var(--cap);line-height:1.35;padding:.12em .45em;border-radius:6px;-webkit-box-decoration-break:clone;box-decoration-break:clone;font-weight:500;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+.cap span{white-space:pre-line;display:inline;background:rgba(0,0,0,.72);color:#fff;font-size:var(--cap);line-height:1.35;padding:.12em .45em;border-radius:6px;-webkit-box-decoration-break:clone;box-decoration-break:clone;font-weight:500;text-shadow:0 1px 2px rgba(0,0,0,.5)}
 .stage.hang .cap span{background:none;font-size:calc(var(--cap) * 1.15)}
 .cap.ures{opacity:0}
 .stage:fullscreen{border-radius:0;aspect-ratio:auto;width:100vw;height:100vh}
@@ -290,6 +290,7 @@ h1{font-size:20px;font-weight:650;margin:0 0 14px;letter-spacing:-.01em}
 .lista{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px;max-height:46vh;overflow-y:auto}
 .sor{display:flex;gap:14px;padding:8px 10px;border-radius:9px;cursor:pointer;align-items:baseline}
 .sor:hover{background:#23262d}
+.sor span{white-space:pre-line}
 .sor.aktiv{background:rgba(79,140,255,.16)}
 .sor time{font:13px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--acc);flex:none;min-width:52px}
 .sor.aktiv time{font-weight:700}

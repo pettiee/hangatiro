@@ -15,6 +15,8 @@ pub struct Beallitasok {
     pub helyi_modell: usize,
     pub nyelv: usize,
     pub idobelyegek: bool,
+    /// a fordítás célnyelve (forditas::NYELVEK indexe)
+    pub forditas_nyelv: usize,
 }
 
 impl Default for Beallitasok {
@@ -26,6 +28,7 @@ impl Default for Beallitasok {
             helyi_modell: crate::modellek::ALAP_MODELL,
             nyelv: 0,
             idobelyegek: true,
+            forditas_nyelv: 0,
         }
     }
 }

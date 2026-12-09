@@ -40,6 +40,18 @@ Ehhez a [yt-dlp](https://github.com/yt-dlp/yt-dlp) ingyenes letöltőt használj
 alkalommal magától letölt (kb. 35 MB), és ha a YouTube változik, magától frissít.
 Privát, korhatáros és élő videókat nem tud letölteni.
 
+### Fordítás
+
+Az átirat alatt válaszd ki a **célnyelvet**, és kattints a **Fordítás** gombra. A program
+mondatonként fordít, ezért **minden időbélyeg megmarad**: a lefordított szöveg ugyanott
+jelenik meg a feliratban, mint az eredeti.
+
+- **Mutat: Eredeti / (nyelv) / Mindkettő**: a „Mindkettő” kétnyelvű feliratot ad (eredeti fent, fordítás alatta).
+- A másolás, a .txt és .srt mentés és a **Lejátszás felirattal** mindig a kiválasztott nézetet használja.
+- A fordítást a Groq nyelvi modellje végzi, ugyanazzal az API-kulccsal, ezért **helyi átírás
+  után is működik**, ha a kulcs meg van adva (Feldolgozás → Groq, a kulcs beírása után
+  visszaválthatsz helyire). A szöveg ilyenkor feltöltődik a Groqhoz.
+
 ### Lejátszás felirattal
 
 Az átírás után (vagy akár közben) a **▶ Lejátszás felirattal** gomb megnyitja a videót a
