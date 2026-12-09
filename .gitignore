@@ -1,0 +1,4 @@
+/target
+*.app
+*.zip
+.DS_Store

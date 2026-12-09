@@ -1,0 +1,53 @@
+name: Mac fordítás
+
+# Minden feltöltéskor (push) lefut, és kézzel is elindítható az Actions fülön.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # a kész app kiadásként (Release) való közzétételéhez
+
+jobs:
+  mac:
+    runs-on: macos-15   # Apple Silicon (M1-es) Mac
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust frissítése
+        run: rustup update stable && rustup default stable
+
+      - name: Hangátíró.app elkészítése
+        run: sh app-keszites.sh
+
+      - name: Próba-átírás valódi hanggal
+        run: |
+          # angol próbamondat a Mac beépített felolvasójával, m4a-ba alakítva
+          say -o proba.wav --data-format=LEI16@22050 "Hello, this is a test of the transcription program. The weather is nice today."
+          afconvert proba.wav proba.m4a -f m4af -d aac
+          # a legkisebb modell (75 MB) elég a működés ellenőrzéséhez
+          curl -sL -o tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+          "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en | tee atirat.txt
+          grep -qi "test" atirat.txt && grep -qi "weather" atirat.txt
+          echo "A próba-átírás sikerült."
+
+      - name: Becsomagolás zipbe
+        run: ditto -c -k --keepParent "Hangátíró.app" Hangatiro-mac.zip
+
+      - name: Feltöltés az Actions oldalra
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hangatiro-mac
+          path: Hangatiro-mac.zip
+
+      - name: Közzététel a Releases oldalon (legújabb változat)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete legujabb --yes --cleanup-tag || true
+          gh release create legujabb Hangatiro-mac.zip \
+            --title "Hangátíró – legújabb változat" \
+            --notes "Automatikusan fordítva Apple Silicon (M1/M2/M3/M4) Macre. Commit: ${GITHUB_SHA::7}" \
+            --target "$GITHUB_SHA"

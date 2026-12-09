@@ -1,0 +1,22 @@
+[package]
+name = "hangatiro"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.38"
+rfd = "0.18"
+symphonia = { version = "0.6", features = ["all"] }
+ureq = "3"
+whisper-rs = "0.16"
+
+# Macen a beszédfelismerés a grafikus egységen (Metal) fut
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
+
+[profile.release]
+strip = true
+
+# a hang-átmintavételezés tesztekben is legyen gyors
+[profile.dev.package."*"]
+opt-level = 2
