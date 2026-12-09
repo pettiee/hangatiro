@@ -13,7 +13,7 @@ pub struct Modell {
 }
 
 /// A választható modellek. A nagyobb pontosabb (főleg magyarul), de lassabb.
-pub const MODELLEK: [Modell; 4] = [
+pub const MODELLEK: [Modell; 6] = [
     Modell {
         nev: "Gyors",
         leiras: "kicsi, gyors, magyarul pontatlanabb",
@@ -33,10 +33,22 @@ pub const MODELLEK: [Modell; 4] = [
         meret_mb: 574,
     },
     Modell {
-        nev: "Legpontosabb",
-        leiras: "large-v3-turbo, teljes méret",
+        nev: "Pontos, teljes",
+        leiras: "large-v3-turbo, tömörítés nélkül",
         fajl: "ggml-large-v3-turbo.bin",
         meret_mb: 1624,
+    },
+    Modell {
+        nev: "Legpontosabb, tömörített",
+        leiras: "large-v3 (mint a Groq legjobbja), lassabb; 8 GB memóriához",
+        fajl: "ggml-large-v3-q5_0.bin",
+        meret_mb: 1081,
+    },
+    Modell {
+        nev: "Legpontosabb",
+        leiras: "large-v3, teljes méret (mint a Groq legjobbja), a leglassabb; 16 GB memória ajánlott",
+        fajl: "ggml-large-v3.bin",
+        meret_mb: 3095,
     },
 ];
 

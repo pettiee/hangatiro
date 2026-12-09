@@ -85,8 +85,10 @@ Az első használatkor a program letölti a választott modellt (egyszer, utána
 |---|---|---|
 | Gyors | 148 MB | rövid, tiszta angol felvételekhez |
 | Közepes | 488 MB | jó egyensúly |
-| **Pontos (ajánlott)** | 574 MB | magyarul is pontos, és gyors |
-| Legpontosabb | 1,6 GB | a legjobb minőség, kicsit lassabb |
+| **Pontos (ajánlott)** | 574 MB | large-v3-turbo, tömörített: magyarul is pontos, és gyors |
+| Pontos, teljes | 1,6 GB | large-v3-turbo tömörítés nélkül (mint a Groq „Gyors” modellje) |
+| Legpontosabb, tömörített | 1,1 GB | large-v3, a legjobb modell tömörítve; lassabb, 8 GB memóriás Machez |
+| Legpontosabb | 3,1 GB | large-v3 teljes méretben (mint a Groq „Legpontosabb” modellje); a leglassabb, 16 GB memória ajánlott |
 
 A modellek helye: `~/Library/Application Support/Hangatiro/modellek`. Ha helyet akarsz
 felszabadítani, innen törölheted őket.

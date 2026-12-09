@@ -37,6 +37,15 @@ jobs:
           grep -qi "weather" atirat.txt || { echo "HIBA: hiányzik a 'weather' szó"; exit 1; }
           echo "A próba-átírás sikerült."
 
+      - name: A helyi modellek letöltési címeinek ellenőrzése
+        shell: bash -euo pipefail {0}
+        run: |
+          for f in ggml-base.bin ggml-small.bin ggml-large-v3-turbo-q5_0.bin ggml-large-v3-turbo.bin ggml-large-v3-q5_0.bin ggml-large-v3.bin; do
+            meret=$(curl -sIL "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$f" | tr -d '\r' | awk 'tolower($1)=="content-length:"{m=$2} END{print m}')
+            echo "$f: $((meret / 1000000)) MB"
+            [ "${meret:-0}" -gt 50000000 ] || { echo "HIBA: $f nem érhető el"; exit 1; }
+          done
+
       - name: YouTube-próba (tájékoztató jellegű)
         # a YouTube gyakran letiltja a szerverközpontok gépeit, ezért ez a lépés nem állítja meg a kiadást
         continue-on-error: true

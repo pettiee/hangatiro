@@ -565,7 +565,7 @@ impl Alkalmazas {
                 } else {
                     egui::ComboBox::from_id_salt("modell")
                         .selected_text(modellek::MODELLEK[self.b.helyi_modell].nev)
-                        .width(170.0)
+                        .width(200.0)
                         .show_ui(ui, |ui| {
                             for (i, m) in modellek::MODELLEK.iter().enumerate() {
                                 let jel = if modellek::letoltve(m) { "✔ " } else { "" };
