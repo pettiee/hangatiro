@@ -1,8 +1,11 @@
 # Hangátíró
 
-Hang- és videófájlok átírása szöveggé Macen, a Whisper beszédfelismerővel (whisper.cpp).
-Minden a gépeden fut: nem kell internet (a modell első letöltése után), nincs előfizetés,
-és a felvételeid nem kerülnek fel sehova. Az M1/M2/M3/M4 grafikus egységét használja, ezért gyors.
+Hang- és videófájlok átírása szöveggé Macen, a Whisper beszédfelismerővel. Két módja van:
+
+- **Helyben (a gépen)**: whisper.cpp az M1/M2/M3/M4 grafikus egységén. Nem kell internet
+  (a modell első letöltése után), nincs előfizetés, és a felvételeid nem kerülnek fel sehova.
+- **Groq (felhő)**: ugyanaz a Whisper modell a Groq szerverein, a saját API-kulcsoddal.
+  Egy órás felvétel is pár másodperc alatt kész, és nagyon olcsó (van ingyenes keret is).
 
 ## Letöltés
 
@@ -29,7 +32,19 @@ Minden a gépeden fut: nem kell internet (a modell első letöltése után), nin
    - **Mentés szövegként (.txt)**: folyó szöveg, vagy az **Időbélyegek** bekapcsolásával soronként időponttal
    - **Mentés feliratként (.srt)**: videólejátszókhoz és vágóprogramokhoz
 
-### Modellek
+### Groq mód
+
+1. Igényelj ingyenes kulcsot: [console.groq.com/keys](https://console.groq.com/keys) (Create API Key).
+2. A programban válaszd: **Feldolgozás → Groq (felhő)**, és másold be a kulcsot (`gsk_…`).
+3. Modell: **Legpontosabb (large-v3)** vagy **Gyors (large-v3-turbo)**, ami olcsóbb.
+
+A hosszú felvételeket a program kb. 10 perces darabokra vágja (csendes pontokon), így a
+Groq fájlméret-korlátja nem gond. A kulcs csak a gépeden, a beállítások fájlban van
+(`~/Library/Application Support/Hangatiro/beallitasok.json`, csak te olvashatod).
+Groq módban a hang feltöltődik a Groq szervereire. Bizalmas felvételhez használd a helyi módot.
+Az aktuális árakat lásd: [groq.com/pricing](https://groq.com/pricing).
+
+### Helyi modellek
 
 Az első használatkor a program letölti a választott modellt (egyszer, utána a gépen marad).
 

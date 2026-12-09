@@ -1,10 +1,16 @@
-//! Hangátíró – hangfájlok átírása szöveggé a Whisper modellel, a gépen helyben.
+//! Hangátíró – hangfájlok átírása szöveggé a Whisper modellel.
+//!
+//! Két feldolgozási mód van:
+//! * helyben, a gépen (whisper.cpp, Macen a grafikus egységen),
+//! * a Groq felhőszolgáltatással (saját API-kulccsal), ami sokkal gyorsabb.
 //!
 //! Ráhúzol egy hang- vagy videófájlt, a program átírja, és elmentheted
 //! szövegként (.txt) vagy feliratként (.srt).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod beallitasok;
+mod groq;
 mod modellek;
 mod motor;
 
@@ -13,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use beallitasok::Beallitasok;
 use eframe::egui::{self, Color32, RichText};
 use motor::Szegmens;
 
@@ -24,6 +31,8 @@ const NYELVEK: [(&str, &str); 4] = [
 ];
 
 const KIEMELT: Color32 = Color32::from_rgb(64, 132, 255);
+const PIROS: Color32 = Color32::from_rgb(230, 80, 70);
+const ZOLD: Color32 = Color32::from_rgb(70, 170, 100);
 
 /// Mit csinál éppen a háttérszál.
 #[derive(Clone, PartialEq)]
@@ -43,14 +52,21 @@ struct Kozos {
     hiba: Option<String>,
     kezdes: Option<Instant>,
     idotartam_mp: Option<f32>,
-    /// a grafikus egységen futott-e az utolsó átírás
-    gpu: Option<bool>,
+    /// hogyan készült az utolsó átírás (pl. „grafikus gyorsítással”, „a Groqnál”)
+    hogyan: Option<&'static str>,
+}
+
+/// Mivel írjuk át a hangot.
+#[derive(Clone)]
+enum Feldolgozo {
+    Helyi { modell: usize },
+    Groq { kulcs: String, modell: &'static str },
 }
 
 struct Alkalmazas {
-    modell: usize,
-    nyelv: usize,
-    idobelyegek: bool,
+    b: Beallitasok,
+    mentett: Beallitasok,
+    kulcs_latszik: bool,
     kozos: Arc<Mutex<Kozos>>,
     leallitas: Arc<AtomicBool>,
     uzenet: Option<String>,
@@ -58,10 +74,14 @@ struct Alkalmazas {
 
 impl Alkalmazas {
     fn new() -> Self {
+        let mut b = beallitasok::betoltes();
+        b.helyi_modell = b.helyi_modell.min(modellek::MODELLEK.len() - 1);
+        b.groq_modell = b.groq_modell.min(groq::MODELLEK.len() - 1);
+        b.nyelv = b.nyelv.min(NYELVEK.len() - 1);
         let app = Alkalmazas {
-            modell: modellek::ALAP_MODELL,
-            nyelv: 0,
-            idobelyegek: true,
+            mentett: b.clone(),
+            b,
+            kulcs_latszik: false,
             kozos: Arc::new(Mutex::new(Kozos {
                 munka: Munka::Semmi,
                 fajl: None,
@@ -70,7 +90,7 @@ impl Alkalmazas {
                 hiba: None,
                 kezdes: None,
                 idotartam_mp: None,
-                gpu: None,
+                hogyan: None,
             })),
             leallitas: Arc::new(AtomicBool::new(false)),
             uzenet: None,
@@ -81,7 +101,8 @@ impl Alkalmazas {
             let mut k = app.kozos.lock().unwrap();
             k.fajl = Some("/Users/demo/Hangjegyzet 2026-12-09.m4a".into());
             k.hossz_ms = 95_000;
-            k.idotartam_mp = Some(6.4);
+            k.idotartam_mp = Some(2.1);
+            k.hogyan = Some("a Groqnál");
             let t = ["Szia, ez egy próbafelvétel a hangátíró programhoz.", "Holnap délelőtt tízkor megyek a fogorvoshoz, utána bevásárlás.", "Ne felejtsem el felhívni Pétert a vízszerelő ügyében.", "A jelentést péntekig kell leadni, kb. két óra munka.", "Ennyi volt, köszönöm."];
             for (i, s) in t.iter().enumerate() {
                 k.szegmensek.push(Szegmens { kezdet_ms: i as i64 * 19_000, veg_ms: i as i64 * 19_000 + 15_000, szoveg: s.to_string() });
@@ -94,37 +115,55 @@ impl Alkalmazas {
         self.kozos.lock().unwrap().munka != Munka::Semmi
     }
 
+    fn feldolgozo(&self) -> Feldolgozo {
+        if self.b.groq {
+            Feldolgozo::Groq {
+                kulcs: self.b.groq_kulcs.trim().to_string(),
+                modell: groq::MODELLEK[self.b.groq_modell].azonosito,
+            }
+        } else {
+            Feldolgozo::Helyi { modell: self.b.helyi_modell }
+        }
+    }
+
     /// Elindítja a háttérben: (ha kell) modell letöltése, hang betöltése, átírás.
     fn inditas(&mut self, ctx: &egui::Context, fajl: Option<PathBuf>) {
         if self.dolgozik() {
             return;
         }
+        let feldolgozo = self.feldolgozo();
         self.uzenet = None;
         self.leallitas.store(false, Ordering::Relaxed);
         {
             let mut k = self.kozos.lock().unwrap();
             k.hiba = None;
+            if let Feldolgozo::Groq { kulcs, .. } = &feldolgozo {
+                if kulcs.is_empty() {
+                    k.hiba = Some("Groq módhoz add meg az API-kulcsodat fent, vagy válts helyi feldolgozásra.".into());
+                    return;
+                }
+            }
             if fajl.is_some() {
                 k.fajl = fajl.clone();
                 k.szegmensek.clear();
                 k.idotartam_mp = None;
-                k.gpu = None;
+                k.hogyan = None;
             }
-            k.munka = if modellek::letoltve(&modellek::MODELLEK[self.modell]) {
-                Munka::Betoltes
-            } else {
-                Munka::Letoltes { kesz: 0, teljes: 0 }
+            k.munka = match &feldolgozo {
+                Feldolgozo::Helyi { modell } if !modellek::letoltve(&modellek::MODELLEK[*modell]) => {
+                    Munka::Letoltes { kesz: 0, teljes: 0 }
+                }
+                _ => Munka::Betoltes,
             };
         }
 
         let kozos = self.kozos.clone();
         let leallitas = self.leallitas.clone();
         let ctx = ctx.clone();
-        let modell_idx = self.modell;
-        let nyelv = NYELVEK[self.nyelv].1;
+        let nyelv = NYELVEK[self.b.nyelv].1;
 
         std::thread::spawn(move || {
-            let eredmeny = hatter_munka(&kozos, &leallitas, &ctx, modell_idx, nyelv, fajl);
+            let eredmeny = hatter_munka(&kozos, &leallitas, &ctx, feldolgozo, nyelv, fajl);
             let mut k = kozos.lock().unwrap();
             if let Err(h) = eredmeny {
                 k.hiba = Some(h);
@@ -181,29 +220,30 @@ fn hatter_munka(
     kozos: &Arc<Mutex<Kozos>>,
     leallitas: &Arc<AtomicBool>,
     ctx: &egui::Context,
-    modell_idx: usize,
+    feldolgozo: Feldolgozo,
     nyelv: &'static str,
     fajl: Option<PathBuf>,
 ) -> Result<(), String> {
-    let modell = &modellek::MODELLEK[modell_idx];
-
-    // 1. modell letöltése, ha még nincs meg
-    if !modellek::letoltve(modell) {
-        let k2 = kozos.clone();
-        let c2 = ctx.clone();
-        let mut utolso = 0u64;
-        modellek::letoltes(
-            modell,
-            move |kesz, teljes| {
-                // ne frissítsük a képernyőt minden 64 KB után
-                if kesz - utolso >= 2_000_000 || kesz == teljes {
-                    utolso = kesz;
-                    k2.lock().unwrap().munka = Munka::Letoltes { kesz, teljes };
-                    c2.request_repaint();
-                }
-            },
-            leallitas.clone(),
-        )?;
+    // 1. helyi módban a modell letöltése, ha még nincs meg
+    if let Feldolgozo::Helyi { modell } = feldolgozo {
+        let m = &modellek::MODELLEK[modell];
+        if !modellek::letoltve(m) {
+            let k2 = kozos.clone();
+            let c2 = ctx.clone();
+            let mut utolso = 0u64;
+            modellek::letoltes(
+                m,
+                move |kesz, teljes| {
+                    // ne frissítsük a képernyőt minden 64 KB után
+                    if kesz - utolso >= 2_000_000 || kesz == teljes {
+                        utolso = kesz;
+                        k2.lock().unwrap().munka = Munka::Letoltes { kesz, teljes };
+                        c2.request_repaint();
+                    }
+                },
+                leallitas.clone(),
+            )?;
+        }
     }
 
     let Some(fajl) = fajl else {
@@ -228,37 +268,137 @@ fn hatter_munka(
     // 3. átírás, a szegmensek menet közben jelennek meg
     let (k_szeg, c_szeg) = (kozos.clone(), ctx.clone());
     let (k_hal, c_hal) = (kozos.clone(), ctx.clone());
-    let k_ujra = kozos.clone();
-    let (vegleges, gpu) = motor::atiras(
-        &modellek::utvonal(modell),
-        &hang,
-        nyelv,
-        Arc::new(move |s| {
-            k_szeg.lock().unwrap().szegmensek.push(s);
-            c_szeg.request_repaint();
-        }),
-        Arc::new(move |p| {
-            k_hal.lock().unwrap().munka = Munka::Atiras { szazalek: p };
-            c_hal.request_repaint();
-        }),
-        move || {
-            // a grafikus gyorsítás nem sikerült: újrakezdés a processzoron
-            let mut k = k_ujra.lock().unwrap();
-            k.szegmensek.clear();
-            k.munka = Munka::Atiras { szazalek: 0 };
-        },
-        leallitas.clone(),
-    )?;
+    let uj_szegmens: motor::SzegmensFv = Arc::new(move |s| {
+        k_szeg.lock().unwrap().szegmensek.push(s);
+        c_szeg.request_repaint();
+    });
+    let haladas: motor::HaladasFv = Arc::new(move |p| {
+        k_hal.lock().unwrap().munka = Munka::Atiras { szazalek: p };
+        c_hal.request_repaint();
+    });
+
+    let (vegleges, hogyan) = match feldolgozo {
+        Feldolgozo::Helyi { modell } => {
+            let k_ujra = kozos.clone();
+            let (sz, gpu) = motor::atiras(
+                &modellek::utvonal(&modellek::MODELLEK[modell]),
+                &hang,
+                nyelv,
+                uj_szegmens,
+                haladas,
+                move || {
+                    // a grafikus gyorsítás nem sikerült: újrakezdés a processzoron
+                    let mut k = k_ujra.lock().unwrap();
+                    k.szegmensek.clear();
+                    k.munka = Munka::Atiras { szazalek: 0 };
+                },
+                leallitas.clone(),
+            )?;
+            (sz, if gpu { "a gépen, grafikus gyorsítással" } else { "a gépen, processzoron" })
+        }
+        Feldolgozo::Groq { kulcs, modell } => {
+            let sz = groq::atiras(&kulcs, modell, &hang, nyelv, uj_szegmens, haladas, leallitas.clone())?;
+            (sz, "a Groqnál")
+        }
+    };
 
     let mut k = kozos.lock().unwrap();
     k.szegmensek = vegleges;
     k.idotartam_mp = k.kezdes.map(|t| t.elapsed().as_secs_f32());
-    k.gpu = Some(gpu);
+    k.hogyan = Some(hogyan);
     Ok(())
 }
 
 fn mb(b: u64) -> String {
     format!("{:.0}", b as f64 / 1_000_000.0)
+}
+
+impl Alkalmazas {
+    /// A feldolgozás, a modell és a nyelv választói, valamint a módtól függő sor alattuk.
+    fn beallitas_sor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, dolgozik: bool) {
+        ui.add_enabled_ui(!dolgozik, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Feldolgozás:");
+                egui::ComboBox::from_id_salt("feldolgozas")
+                    .selected_text(if self.b.groq { "Groq (felhő)" } else { "Helyben (a gépen)" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.b.groq, false, "Helyben (a gépen) – privát, internet nélkül");
+                        ui.selectable_value(&mut self.b.groq, true, "Groq (felhő) – nagyon gyors, API-kulccsal");
+                    });
+                ui.add_space(10.0);
+                ui.label("Modell:");
+                if self.b.groq {
+                    egui::ComboBox::from_id_salt("groq_modell")
+                        .selected_text(groq::MODELLEK[self.b.groq_modell].nev)
+                        .width(190.0)
+                        .show_ui(ui, |ui| {
+                            for (i, m) in groq::MODELLEK.iter().enumerate() {
+                                ui.selectable_value(&mut self.b.groq_modell, i, format!("{} – {}", m.nev, m.leiras));
+                            }
+                        });
+                } else {
+                    egui::ComboBox::from_id_salt("modell")
+                        .selected_text(modellek::MODELLEK[self.b.helyi_modell].nev)
+                        .width(170.0)
+                        .show_ui(ui, |ui| {
+                            for (i, m) in modellek::MODELLEK.iter().enumerate() {
+                                let jel = if modellek::letoltve(m) { "✔ " } else { "" };
+                                ui.selectable_value(
+                                    &mut self.b.helyi_modell,
+                                    i,
+                                    format!("{jel}{} – {} ({} MB)", m.nev, m.leiras, m.meret_mb),
+                                );
+                            }
+                        });
+                }
+                ui.add_space(10.0);
+                ui.label("Nyelv:");
+                egui::ComboBox::from_id_salt("nyelv")
+                    .selected_text(NYELVEK[self.b.nyelv].0)
+                    .show_ui(ui, |ui| {
+                        for (i, (nev, _)) in NYELVEK.iter().enumerate() {
+                            ui.selectable_value(&mut self.b.nyelv, i, *nev);
+                        }
+                    });
+            });
+
+            ui.add_space(6.0);
+            if self.b.groq {
+                ui.horizontal(|ui| {
+                    ui.label("Groq API-kulcs:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.b.groq_kulcs)
+                            .password(!self.kulcs_latszik)
+                            .hint_text("gsk_…")
+                            .desired_width(300.0),
+                    );
+                    ui.checkbox(&mut self.kulcs_latszik, "Mutat");
+                    ui.hyperlink_to("Kulcs igénylése ↗", "https://console.groq.com/keys");
+                });
+                ui.label(
+                    RichText::new("Groq módban a hang feltöltődik a Groq szervereire. A kulcsot csak ezen a gépen tárolom.")
+                        .weak()
+                        .size(12.5),
+                );
+            } else {
+                let m = &modellek::MODELLEK[self.b.helyi_modell];
+                if !modellek::letoltve(m) && !dolgozik {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "A(z) „{}” modell még nincs letöltve (kb. {} MB). Az első átíráskor magától letölti, vagy töltsd le most:",
+                                m.nev, m.meret_mb
+                            ))
+                            .weak(),
+                        );
+                        if ui.button("Letöltés").clicked() {
+                            self.inditas(ctx, None);
+                        }
+                    });
+                }
+            }
+        });
+    }
 }
 
 impl eframe::App for Alkalmazas {
@@ -277,7 +417,7 @@ impl eframe::App for Alkalmazas {
         }
 
         let dolgozik = self.dolgozik();
-        let (munka, fajl, hossz_ms, szegmensek, hiba, kezdes, idotartam, gpu) = {
+        let (munka, fajl, hossz_ms, szegmensek, hiba, kezdes, idotartam, hogyan) = {
             let k = self.kozos.lock().unwrap();
             (
                 k.munka.clone(),
@@ -287,7 +427,7 @@ impl eframe::App for Alkalmazas {
                 k.hiba.clone(),
                 k.kezdes,
                 k.idotartam_mp,
-                k.gpu,
+                k.hogyan,
             )
         };
 
@@ -296,56 +436,9 @@ impl eframe::App for Alkalmazas {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
 
-                // ---- Fejléc és beállítások ----
-                ui.horizontal(|ui| {
-                    ui.heading(RichText::new("Hangátíró").size(26.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_enabled_ui(!dolgozik, |ui| {
-                            egui::ComboBox::from_id_salt("nyelv")
-                                .selected_text(NYELVEK[self.nyelv].0)
-                                .show_ui(ui, |ui| {
-                                    for (i, (nev, _)) in NYELVEK.iter().enumerate() {
-                                        ui.selectable_value(&mut self.nyelv, i, *nev);
-                                    }
-                                });
-                            ui.label("Nyelv:");
-                            ui.add_space(12.0);
-                            let m = &modellek::MODELLEK[self.modell];
-                            egui::ComboBox::from_id_salt("modell")
-                                .selected_text(m.nev)
-                                .width(170.0)
-                                .show_ui(ui, |ui| {
-                                    for (i, m) in modellek::MODELLEK.iter().enumerate() {
-                                        let jel = if modellek::letoltve(m) { "✔ " } else { "" };
-                                        ui.selectable_value(
-                                            &mut self.modell,
-                                            i,
-                                            format!("{jel}{} – {} ({} MB)", m.nev, m.leiras, m.meret_mb),
-                                        );
-                                    }
-                                });
-                            ui.label("Modell:");
-                        });
-                    });
-                });
-
-                let m = &modellek::MODELLEK[self.modell];
-                if !modellek::letoltve(m) && !dolgozik {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "A(z) „{}” modell még nincs letöltve (kb. {} MB). Az első átíráskor magától letölti, vagy töltsd le most:",
-                                m.nev, m.meret_mb
-                            ))
-                            .weak(),
-                        );
-                        if ui.button("Letöltés").clicked() {
-                            self.inditas(&ctx, None);
-                        }
-                    });
-                }
-
+                ui.heading(RichText::new("Hangátíró").size(26.0).strong());
+                ui.add_space(8.0);
+                self.beallitas_sor(ui, &ctx, dolgozik);
                 ui.add_space(12.0);
 
                 // ---- Ráhúzási terület / haladás ----
@@ -360,7 +453,7 @@ impl eframe::App for Alkalmazas {
                         ui.vertical_centered(|ui| match &munka {
                             Munka::Semmi => {
                                 if szegmensek.is_empty() {
-                                    ui.add_space(70.0);
+                                    ui.add_space(60.0);
                                 }
                                 ui.label(RichText::new("Húzz ide egy hang- vagy videófájlt").size(18.0));
                                 ui.label(RichText::new("mp3, m4a, wav, flac, ogg, mp4, mov…").weak());
@@ -369,7 +462,7 @@ impl eframe::App for Alkalmazas {
                                     self.fajl_valasztas(&ctx);
                                 }
                                 if szegmensek.is_empty() {
-                                    ui.add_space(70.0);
+                                    ui.add_space(60.0);
                                 }
                             }
                             Munka::Letoltes { kesz, teljes } => {
@@ -388,7 +481,8 @@ impl eframe::App for Alkalmazas {
                             }
                             Munka::Atiras { szazalek } => {
                                 let nev = fajl.as_ref().and_then(|f| f.file_name()).and_then(|s| s.to_str()).unwrap_or("");
-                                ui.label(format!("Átírás: {nev} ({})", motor::rovid_ido(hossz_ms)));
+                                let mit = if self.b.groq { "Feltöltés és átírás a Groqnál" } else { "Átírás" };
+                                ui.label(format!("{mit}: {nev} ({})", motor::rovid_ido(hossz_ms)));
                                 ui.add(egui::ProgressBar::new(*szazalek as f32 / 100.0).show_percentage().animate(true));
                                 if let Some(t) = kezdes {
                                     ui.label(RichText::new(format!("Eltelt idő: {}", motor::rovid_ido(t.elapsed().as_millis() as i64))).weak());
@@ -403,7 +497,7 @@ impl eframe::App for Alkalmazas {
 
                 if let Some(h) = &hiba {
                     ui.add_space(8.0);
-                    ui.colored_label(Color32::from_rgb(230, 80, 70), h);
+                    ui.colored_label(PIROS, h);
                 }
 
                 // ---- Eredmény ----
@@ -413,11 +507,7 @@ impl eframe::App for Alkalmazas {
                         let nev = fajl.as_ref().and_then(|f| f.file_name()).and_then(|s| s.to_str()).unwrap_or("");
                         ui.label(RichText::new(nev).strong());
                         if let Some(mp) = idotartam {
-                            let mod_ = match gpu {
-                                Some(true) => ", grafikus gyorsítással",
-                                Some(false) => ", processzoron",
-                                None => "",
-                            };
+                            let mod_ = hogyan.map(|h| format!(", {h}")).unwrap_or_default();
                             ui.label(RichText::new(format!("· {} hang, {:.0} mp alatt átírva{mod_}", motor::rovid_ido(hossz_ms), mp)).weak());
                         }
                     });
@@ -425,21 +515,21 @@ impl eframe::App for Alkalmazas {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_enabled_ui(!dolgozik, |ui| {
                             if ui.button("Másolás").clicked() {
-                                let t = if self.idobelyegek { motor::idobelyeges_szoveg(&szegmensek) } else { motor::szovegkent(&szegmensek) };
+                                let t = if self.b.idobelyegek { motor::idobelyeges_szoveg(&szegmensek) } else { motor::szovegkent(&szegmensek) };
                                 ctx.copy_text(t);
                                 self.uzenet = Some("A szöveg a vágólapra került.".into());
                             }
                             if ui.button("Mentés szövegként (.txt)").clicked() {
-                                let t = if self.idobelyegek { motor::idobelyeges_szoveg(&szegmensek) } else { motor::szovegkent(&szegmensek) };
+                                let t = if self.b.idobelyegek { motor::idobelyeges_szoveg(&szegmensek) } else { motor::szovegkent(&szegmensek) };
                                 self.mentes("txt", t);
                             }
                             if ui.button("Mentés feliratként (.srt)").clicked() {
                                 self.mentes("srt", motor::srt(&szegmensek));
                             }
                         });
-                        ui.checkbox(&mut self.idobelyegek, "Időbélyegek");
+                        ui.checkbox(&mut self.b.idobelyegek, "Időbélyegek");
                         if let Some(u) = &self.uzenet {
-                            ui.label(RichText::new(u).color(Color32::from_rgb(70, 170, 100)));
+                            ui.label(RichText::new(u).color(ZOLD));
                         }
                     });
                     ui.add_space(6.0);
@@ -448,7 +538,7 @@ impl eframe::App for Alkalmazas {
                         .auto_shrink([false, false])
                         .stick_to_bottom(dolgozik)
                         .show(ui, |ui| {
-                            if self.idobelyegek {
+                            if self.b.idobelyegek {
                                 egui::Grid::new("szegmensek").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                                     for s in &szegmensek {
                                         ui.label(RichText::new(motor::rovid_ido(s.kezdet_ms)).monospace().color(KIEMELT));
@@ -462,45 +552,76 @@ impl eframe::App for Alkalmazas {
                         });
                 }
             });
+
+        // a beállítások (és a kulcs) mentése, ha változtak
+        if self.b != self.mentett {
+            beallitasok::mentes(&self.b);
+            self.mentett = self.b.clone();
+        }
+    }
+}
+
+/// Parancssori tesztmód (az automatikus ellenőrzéshez):
+///   hangatiro --teszt <modellfájl> <hangfájl> [nyelv]
+///   hangatiro --groq-teszt <groq-modell> <hangfájl> [nyelv]   (a kulcs a GROQ_API_KEY változóban)
+fn teszt_mod(args: &[String]) -> Option<i32> {
+    let groq_mod = match args.get(1).map(String::as_str) {
+        Some("--teszt") => false,
+        Some("--groq-teszt") => true,
+        _ => return None,
+    };
+    if args.len() < 4 {
+        eprintln!("Használat: hangatiro --teszt <modell> <hangfájl> [nyelv]");
+        return Some(1);
+    }
+    let nyelv: &'static str = Box::leak(args.get(4).cloned().unwrap_or_else(|| "auto".into()).into_boxed_str());
+    let hang = match motor::hang_betoltes(Path::new(&args[3])) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{e}");
+            return Some(2);
+        }
+    };
+    eprintln!("Hang betöltve: {:.2} mp", hang.len() as f64 / motor::MINTAVETEL as f64);
+    let leall = Arc::new(AtomicBool::new(false));
+    let eredmeny = if groq_mod {
+        let kulcs = std::env::var("GROQ_API_KEY").unwrap_or_default();
+        groq::atiras(&kulcs, &args[2], &hang, nyelv, Arc::new(|_| {}), Arc::new(|_| {}), leall)
+            .map(|sz| (sz, "a Groqnál"))
+    } else {
+        motor::atiras(Path::new(&args[2]), &hang, nyelv, Arc::new(|_| {}), Arc::new(|_| {}), || {}, leall)
+            .map(|(sz, gpu)| (sz, if gpu { "a grafikus egységen (Metal)" } else { "a processzoron" }))
+    };
+    match eredmeny {
+        Ok((sz, hol)) if !sz.is_empty() => {
+            eprintln!("Átírva {hol}.");
+            print!("{}", motor::idobelyeges_szoveg(&sz));
+            Some(0)
+        }
+        Ok(_) => {
+            eprintln!("Üres átirat.");
+            Some(3)
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            Some(4)
+        }
     }
 }
 
 fn main() -> eframe::Result {
     motor::naplo_elnemitas();
 
-    // Parancssori tesztmód (az automatikus ellenőrzéshez):
-    //   hangatiro --teszt <modellfájl> <hangfájl> [nyelv]
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--teszt") && args.len() >= 4 {
-        let nyelv = args.get(4).map(String::as_str).unwrap_or("auto").to_string();
-        let hang = motor::hang_betoltes(Path::new(&args[3])).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            std::process::exit(2)
-        });
-        eprintln!("Hang betöltve: {:.2} mp", hang.len() as f64 / motor::MINTAVETEL as f64);
-        let nyelv: &'static str = Box::leak(nyelv.into_boxed_str());
-        match motor::atiras(Path::new(&args[2]), &hang, nyelv, Arc::new(|_| {}), Arc::new(|_| {}), || {}, Arc::new(AtomicBool::new(false))) {
-            Ok((sz, gpu)) if !sz.is_empty() => {
-                eprintln!("Átírva {}.", if gpu { "a grafikus egységen (Metal)" } else { "a processzoron" });
-                print!("{}", motor::idobelyeges_szoveg(&sz));
-                std::process::exit(0)
-            }
-            Ok(_) => {
-                eprintln!("Üres átirat.");
-                std::process::exit(3)
-            }
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(4)
-            }
-        }
+    if let Some(kod) = teszt_mod(&args) {
+        std::process::exit(kod);
     }
 
     let opciok = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Hangátíró")
-            .with_inner_size([780.0, 640.0])
-            .with_min_inner_size([560.0, 420.0])
+            .with_inner_size([800.0, 660.0])
+            .with_min_inner_size([620.0, 460.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };

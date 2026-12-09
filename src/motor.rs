@@ -235,8 +235,18 @@ fn egy_futas(
         }
     });
     p.set_progress_callback_safe(move |x: i32| haladas(x));
-    let leall = leallitas.clone();
-    p.set_abort_callback_safe(move || leall.load(Ordering::Relaxed));
+    // Leállítás: saját visszahívás. (A whisper-rs `set_abort_callback_safe` függvénye
+    // hibás: rossz típusra alakítja a mutatót, és emiatt rögtön megszakítja az átírást.)
+    unsafe extern "C" fn leallito(adat: *mut std::ffi::c_void) -> bool {
+        // SAFETY: az adat egy élő AtomicBool-ra mutat (lásd lent)
+        unsafe { (*(adat as *const AtomicBool)).load(Ordering::Relaxed) }
+    }
+    // SAFETY: a `leallitas` Arc a függvény végéig él, tehát a mutató az
+    // `allapot.full` futása alatt végig érvényes.
+    unsafe {
+        p.set_abort_callback(Some(leallito));
+        p.set_abort_callback_user_data(Arc::as_ptr(&leallitas) as *mut std::ffi::c_void);
+    }
 
     let eredmeny = allapot.full(p, hang);
     if leallitas.load(Ordering::Relaxed) {
