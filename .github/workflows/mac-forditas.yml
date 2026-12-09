@@ -37,6 +37,13 @@ jobs:
           grep -qi "weather" atirat.txt || { echo "HIBA: hiányzik a 'weather' szó"; exit 1; }
           echo "A próba-átírás sikerült."
 
+      - name: YouTube-próba (tájékoztató jellegű)
+        # a YouTube gyakran letiltja a szerverközpontok gépeit, ezért ez a lépés nem állítja meg a kiadást
+        continue-on-error: true
+        shell: bash -euo pipefail {0}
+        run: |
+          "Hangátíró.app/Contents/MacOS/hangatiro" --yt-teszt "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+
       - name: Becsomagolás zipbe
         run: ditto -c -k --keepParent "Hangátíró.app" Hangatiro-mac.zip
 

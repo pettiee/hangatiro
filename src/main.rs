@@ -4,15 +4,18 @@
 //! * helyben, a gépen (whisper.cpp, Macen a grafikus egységen),
 //! * a Groq felhőszolgáltatással (saját API-kulccsal), ami sokkal gyorsabb.
 //!
-//! Ráhúzol egy hang- vagy videófájlt, a program átírja, és elmentheted
-//! szövegként (.txt) vagy feliratként (.srt).
+//! Ráhúzol egy hang- vagy videófájlt, vagy beillesztesz egy YouTube-linket; a program
+//! átírja, elmentheted szövegként (.txt) vagy feliratként (.srt), és visszajátszhatod
+//! a videót a felirattal a böngészőben.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod beallitasok;
 mod groq;
+mod lejatszo;
 mod modellek;
 mod motor;
+mod youtube;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,14 +42,56 @@ const ZOLD: Color32 = Color32::from_rgb(70, 170, 100);
 enum Munka {
     Semmi,
     Letoltes { kesz: u64, teljes: u64 },
+    YouTube { szoveg: String, szazalek: f32 },
     Betoltes,
     Atiras { szazalek: i32 },
+}
+
+/// Honnan származik az átírt hang.
+#[derive(Clone, PartialEq)]
+enum Forras {
+    Fajl(PathBuf),
+    YouTube { id: String, cim: String },
+}
+
+impl Forras {
+    fn nev(&self) -> String {
+        match self {
+            Forras::Fajl(p) => p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string(),
+            Forras::YouTube { cim, .. } => format!("YouTube: {cim}"),
+        }
+    }
+    /// alapértelmezett mentési mappa és fájlnév (kiterjesztés nélkül)
+    fn mentes_hely(&self) -> (Option<PathBuf>, String) {
+        match self {
+            Forras::Fajl(p) => (
+                p.parent().map(Path::to_path_buf),
+                p.file_stem().and_then(|s| s.to_str()).unwrap_or("atirat").to_string(),
+            ),
+            Forras::YouTube { cim, .. } => {
+                let nev: String = cim
+                    .chars()
+                    .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
+                    .collect();
+                let nev = nev.trim().chars().take(100).collect::<String>();
+                let letoltesek = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads"));
+                (letoltesek, if nev.is_empty() { "atirat".into() } else { nev })
+            }
+        }
+    }
+}
+
+/// Mit kell átírni.
+#[derive(Clone)]
+enum Bemenet {
+    Fajl(PathBuf),
+    YouTube(String),
 }
 
 /// A felület és a háttérszál közös adatai.
 struct Kozos {
     munka: Munka,
-    fajl: Option<PathBuf>,
+    forras: Option<Forras>,
     hossz_ms: i64,
     szegmensek: Vec<Szegmens>,
     hiba: Option<String>,
@@ -67,6 +112,7 @@ struct Alkalmazas {
     b: Beallitasok,
     mentett: Beallitasok,
     kulcs_latszik: bool,
+    link: String,
     kozos: Arc<Mutex<Kozos>>,
     leallitas: Arc<AtomicBool>,
     uzenet: Option<String>,
@@ -82,9 +128,10 @@ impl Alkalmazas {
             mentett: b.clone(),
             b,
             kulcs_latszik: false,
+            link: String::new(),
             kozos: Arc::new(Mutex::new(Kozos {
                 munka: Munka::Semmi,
-                fajl: None,
+                forras: None,
                 hossz_ms: 0,
                 szegmensek: Vec::new(),
                 hiba: None,
@@ -99,7 +146,7 @@ impl Alkalmazas {
         #[cfg(debug_assertions)]
         if std::env::var_os("HANGATIRO_DEMO").is_some() {
             let mut k = app.kozos.lock().unwrap();
-            k.fajl = Some("/Users/demo/Hangjegyzet 2026-12-09.m4a".into());
+            k.forras = Some(Forras::YouTube { id: "demo".into(), cim: "Hangjegyzet – próbavideó".into() });
             k.hossz_ms = 95_000;
             k.idotartam_mp = Some(2.1);
             k.hogyan = Some("a Groqnál");
@@ -127,7 +174,7 @@ impl Alkalmazas {
     }
 
     /// Elindítja a háttérben: (ha kell) modell letöltése, hang betöltése, átírás.
-    fn inditas(&mut self, ctx: &egui::Context, fajl: Option<PathBuf>) {
+    fn inditas(&mut self, ctx: &egui::Context, bemenet: Option<Bemenet>) {
         if self.dolgozik() {
             return;
         }
@@ -143,8 +190,8 @@ impl Alkalmazas {
                     return;
                 }
             }
-            if fajl.is_some() {
-                k.fajl = fajl.clone();
+            if bemenet.is_some() {
+                k.forras = None;
                 k.szegmensek.clear();
                 k.idotartam_mp = None;
                 k.hogyan = None;
@@ -163,7 +210,7 @@ impl Alkalmazas {
         let nyelv = NYELVEK[self.b.nyelv].1;
 
         std::thread::spawn(move || {
-            let eredmeny = hatter_munka(&kozos, &leallitas, &ctx, feldolgozo, nyelv, fajl);
+            let eredmeny = hatter_munka(&kozos, &leallitas, &ctx, feldolgozo, nyelv, bemenet);
             let mut k = kozos.lock().unwrap();
             if let Err(h) = eredmeny {
                 k.hiba = Some(h);
@@ -183,18 +230,62 @@ impl Alkalmazas {
             .add_filter("Minden fájl", &["*"])
             .pick_file()
         {
-            self.inditas(ctx, Some(utvonal));
+            self.inditas(ctx, Some(Bemenet::Fajl(utvonal)));
+        }
+    }
+
+    fn youtube_inditas(&mut self, ctx: &egui::Context) {
+        match youtube::youtube_link(&self.link) {
+            Some(url) => self.inditas(ctx, Some(Bemenet::YouTube(url))),
+            None => {
+                self.kozos.lock().unwrap().hiba = Some(
+                    "Ez nem YouTube-link. Másold be a videó címét, pl. https://www.youtube.com/watch?v=… vagy https://youtu.be/…".into(),
+                )
+            }
+        }
+    }
+
+    /// A lejátszó megnyitása a böngészőben, felirattal.
+    fn lejatszas(&mut self) {
+        let (forras, pillanatkep) = {
+            let k = self.kozos.lock().unwrap();
+            (k.forras.clone(), k.szegmensek.clone())
+        };
+        let Some(forras) = forras else { return };
+        let media = match &forras {
+            Forras::YouTube { id, .. } => lejatszo::Media::YouTube { id: id.clone() },
+            Forras::Fajl(p) => {
+                if !p.is_file() {
+                    self.uzenet = Some("Az eredeti fájl már nincs meg, ezért nem tudom lejátszani.".into());
+                    return;
+                }
+                lejatszo::Media::Fajl { utvonal: p.clone() }
+            }
+        };
+        // az oldal mindig az aktuális átiratot kéri le, így átírás közben is bővül
+        let kozos = self.kozos.clone();
+        let f2 = forras.clone();
+        let adat: lejatszo::Adatforras = Arc::new(move || {
+            let k = kozos.lock().unwrap();
+            if k.forras.as_ref() == Some(&f2) {
+                (k.szegmensek.clone(), k.munka == Munka::Semmi)
+            } else {
+                (pillanatkep.clone(), true)
+            }
+        });
+        let cim = match &forras {
+            Forras::YouTube { cim, .. } => cim.clone(),
+            f => f.nev(),
+        };
+        if let Err(e) = lejatszo::megnyitas(&cim, media, adat) {
+            self.uzenet = Some(e);
         }
     }
 
     fn mentes(&mut self, kiterjesztes: &str, tartalom: String) {
         let (mappa, alapnev) = {
             let k = self.kozos.lock().unwrap();
-            let f = k.fajl.clone().unwrap_or_default();
-            (
-                f.parent().map(Path::to_path_buf),
-                f.file_stem().and_then(|s| s.to_str()).unwrap_or("atirat").to_string(),
-            )
+            k.forras.as_ref().map(Forras::mentes_hely).unwrap_or((None, "atirat".into()))
         };
         let mut dialog = rfd::FileDialog::new()
             .set_title("Átirat mentése")
@@ -222,7 +313,7 @@ fn hatter_munka(
     ctx: &egui::Context,
     feldolgozo: Feldolgozo,
     nyelv: &'static str,
-    fajl: Option<PathBuf>,
+    bemenet: Option<Bemenet>,
 ) -> Result<(), String> {
     // 1. helyi módban a modell letöltése, ha még nincs meg
     if let Feldolgozo::Helyi { modell } = feldolgozo {
@@ -246,14 +337,46 @@ fn hatter_munka(
         }
     }
 
-    let Some(fajl) = fajl else {
+    let Some(bemenet) = bemenet else {
         return Ok(()); // csak a modellt kellett letölteni
     };
 
-    // 2. hang betöltése
-    kozos.lock().unwrap().munka = Munka::Betoltes;
-    ctx.request_repaint();
-    let hang = motor::hang_betoltes(&fajl)?;
+    // 2. hang betöltése (YouTube-nál előbb letöltés)
+    let hang = match bemenet {
+        Bemenet::Fajl(fajl) => {
+            {
+                let mut k = kozos.lock().unwrap();
+                k.munka = Munka::Betoltes;
+                k.forras = Some(Forras::Fajl(fajl.clone()));
+            }
+            ctx.request_repaint();
+            motor::hang_betoltes(&fajl)?
+        }
+        Bemenet::YouTube(url) => {
+            let (k1, c1) = (kozos.clone(), ctx.clone());
+            let allapot = move |sz: &str| {
+                k1.lock().unwrap().munka = Munka::YouTube { szoveg: sz.to_string(), szazalek: 0.0 };
+                c1.request_repaint();
+            };
+            let (k2, c2) = (kozos.clone(), ctx.clone());
+            let haladas = move |p: f32| {
+                if let Munka::YouTube { szazalek, .. } = &mut k2.lock().unwrap().munka {
+                    *szazalek = p;
+                }
+                c2.request_repaint();
+            };
+            let l = youtube::hang_letoltes(&url, &allapot, &haladas, leallitas)?;
+            {
+                let mut k = kozos.lock().unwrap();
+                k.munka = Munka::Betoltes;
+                k.forras = Some(Forras::YouTube { id: l.id.clone(), cim: l.cim.clone() });
+            }
+            ctx.request_repaint();
+            let hang = motor::hang_betoltes(&l.fajl);
+            let _ = std::fs::remove_file(&l.fajl); // az ideiglenes hangfájlra már nincs szükség
+            hang?
+        }
+    };
     if leallitas.load(Ordering::Relaxed) {
         return Err("Leállítva.".into());
     }
@@ -413,15 +536,15 @@ impl eframe::App for Alkalmazas {
             )
         });
         if let Some(f) = rahuzott {
-            self.inditas(&ctx, Some(f));
+            self.inditas(&ctx, Some(Bemenet::Fajl(f)));
         }
 
         let dolgozik = self.dolgozik();
-        let (munka, fajl, hossz_ms, szegmensek, hiba, kezdes, idotartam, hogyan) = {
+        let (munka, forras, hossz_ms, szegmensek, hiba, kezdes, idotartam, hogyan) = {
             let k = self.kozos.lock().unwrap();
             (
                 k.munka.clone(),
-                k.fajl.clone(),
+                k.forras.clone(),
                 k.hossz_ms,
                 k.szegmensek.clone(),
                 k.hiba.clone(),
@@ -461,6 +584,25 @@ impl eframe::App for Alkalmazas {
                                 if ui.button(RichText::new("Fájl kiválasztása…").size(15.0)).clicked() {
                                     self.fajl_valasztas(&ctx);
                                 }
+                                ui.add_space(14.0);
+                                ui.label(RichText::new("vagy illessz be egy YouTube-linket:").weak());
+                                ui.add_space(2.0);
+                                let szelesseg = (ui.available_width() - 90.0).clamp(200.0, 460.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(szelesseg + 90.0, 28.0),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let mezo = ui.add(
+                                            egui::TextEdit::singleline(&mut self.link)
+                                                .hint_text("https://www.youtube.com/watch?v=…")
+                                                .desired_width(szelesseg),
+                                        );
+                                        let enter = mezo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        if (ui.button("Átírás").clicked() || enter) && !self.link.trim().is_empty() {
+                                            self.youtube_inditas(&ctx);
+                                        }
+                                    },
+                                );
                                 if szegmensek.is_empty() {
                                     ui.add_space(60.0);
                                 }
@@ -473,6 +615,13 @@ impl eframe::App for Alkalmazas {
                                     self.leallitas.store(true, Ordering::Relaxed);
                                 }
                             }
+                            Munka::YouTube { szoveg, szazalek } => {
+                                ui.label(szoveg.as_str());
+                                ui.add(egui::ProgressBar::new(*szazalek / 100.0).show_percentage().animate(true));
+                                if ui.button("Leállítás").clicked() {
+                                    self.leallitas.store(true, Ordering::Relaxed);
+                                }
+                            }
                             Munka::Betoltes => {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
@@ -480,7 +629,7 @@ impl eframe::App for Alkalmazas {
                                 });
                             }
                             Munka::Atiras { szazalek } => {
-                                let nev = fajl.as_ref().and_then(|f| f.file_name()).and_then(|s| s.to_str()).unwrap_or("");
+                                let nev = forras.as_ref().map(Forras::nev).unwrap_or_default();
                                 let mit = if self.b.groq { "Feltöltés és átírás a Groqnál" } else { "Átírás" };
                                 ui.label(format!("{mit}: {nev} ({})", motor::rovid_ido(hossz_ms)));
                                 ui.add(egui::ProgressBar::new(*szazalek as f32 / 100.0).show_percentage().animate(true));
@@ -504,7 +653,7 @@ impl eframe::App for Alkalmazas {
                 if !szegmensek.is_empty() {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        let nev = fajl.as_ref().and_then(|f| f.file_name()).and_then(|s| s.to_str()).unwrap_or("");
+                        let nev = forras.as_ref().map(Forras::nev).unwrap_or_default();
                         ui.label(RichText::new(nev).strong());
                         if let Some(mp) = idotartam {
                             let mod_ = hogyan.map(|h| format!(", {h}")).unwrap_or_default();
@@ -513,6 +662,14 @@ impl eframe::App for Alkalmazas {
                     });
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
+                        // lejátszás átírás közben is mehet: a felirat menet közben bővül
+                        if ui
+                            .add(egui::Button::new(RichText::new("▶ Lejátszás felirattal").strong()).fill(KIEMELT.gamma_multiply(0.35)))
+                            .on_hover_text("Megnyitja a videót a böngészőben, a feliratot a videóra írva")
+                            .clicked()
+                        {
+                            self.lejatszas();
+                        }
                         ui.add_enabled_ui(!dolgozik, |ui| {
                             if ui.button("Másolás").clicked() {
                                 let t = if self.b.idobelyegek { motor::idobelyeges_szoveg(&szegmensek) } else { motor::szovegkent(&szegmensek) };
@@ -565,6 +722,41 @@ impl eframe::App for Alkalmazas {
 ///   hangatiro --teszt <modellfájl> <hangfájl> [nyelv]
 ///   hangatiro --groq-teszt <groq-modell> <hangfájl> [nyelv]   (a kulcs a GROQ_API_KEY változóban)
 fn teszt_mod(args: &[String]) -> Option<i32> {
+    if args.get(1).map(String::as_str) == Some("--yt-teszt") && args.len() >= 3 {
+        let url = youtube::youtube_link(&args[2]).unwrap_or_else(|| args[2].clone());
+        let leall = Arc::new(AtomicBool::new(false));
+        return Some(match youtube::hang_letoltes(&url, &|s| eprintln!("{s}"), &|_| {}, &leall) {
+            Ok(l) => {
+                let hossz = motor::hang_betoltes(&l.fajl).map(|h| h.len() as f64 / motor::MINTAVETEL as f64);
+                println!("id={} cim={} fajl={} hossz={:?}", l.id, l.cim, l.fajl.display(), hossz);
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                4
+            }
+        });
+    }
+    // csak fejlesztői változatban: a lejátszó oldal kipróbálása próbaátirattal
+    #[cfg(debug_assertions)]
+    if args.get(1).map(String::as_str) == Some("--lejatszo-demo") && args.len() >= 3 {
+        let szeg: Vec<Szegmens> = (0..12)
+            .map(|i| Szegmens {
+                kezdet_ms: i * 2500,
+                veg_ms: i * 2500 + 2300,
+                szoveg: format!("Ez a(z) {}. próbamondat, ami a videón feliratként jelenik meg.", i + 1),
+            })
+            .collect();
+        let media = if args[2].starts_with("yt:") {
+            lejatszo::Media::YouTube { id: args[2][3..].to_string() }
+        } else {
+            lejatszo::Media::Fajl { utvonal: PathBuf::from(&args[2]) }
+        };
+        let url = lejatszo::cim_teszthez("Próbavideó felirattal", media, Arc::new(move || (szeg.clone(), true))).unwrap();
+        println!("{url}");
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        return Some(0);
+    }
     let groq_mod = match args.get(1).map(String::as_str) {
         Some("--teszt") => false,
         Some("--groq-teszt") => true,

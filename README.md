@@ -25,12 +25,33 @@ Hang- és videófájlok átírása szöveggé Macen, a Whisper beszédfelismerő
 ## Használat
 
 1. Válassz **modellt** és **nyelvet** a jobb felső sarokban.
-2. Húzz egy hang- vagy videófájlt az ablakba, vagy kattints a **Fájl kiválasztása…** gombra.
-   (mp3, m4a, aac, wav, flac, ogg, aiff, caf, mp4, mov, mkv…)
+2. Húzz egy hang- vagy videófájlt az ablakba, kattints a **Fájl kiválasztása…** gombra
+   (mp3, m4a, aac, wav, flac, ogg, aiff, caf, mp4, mov, mkv…), vagy illessz be egy YouTube-linket.
 3. A szöveg menet közben jelenik meg. A végén:
    - **Másolás**: a vágólapra
    - **Mentés szövegként (.txt)**: folyó szöveg, vagy az **Időbélyegek** bekapcsolásával soronként időponttal
    - **Mentés feliratként (.srt)**: videólejátszókhoz és vágóprogramokhoz
+
+### YouTube-videók
+
+Másold be a videó linkjét a **„vagy illessz be egy YouTube-linket”** mezőbe, és nyomd meg az
+**Átírás** gombot (vagy az Entert). A program letölti a videó hangját, és átírja.
+Ehhez a [yt-dlp](https://github.com/yt-dlp/yt-dlp) ingyenes letöltőt használja, amit első
+alkalommal magától letölt (kb. 35 MB), és ha a YouTube változik, magától frissít.
+Privát, korhatáros és élő videókat nem tud letölteni.
+
+### Lejátszás felirattal
+
+Az átírás után (vagy akár közben) a **▶ Lejátszás felirattal** gomb megnyitja a videót a
+böngésződben, és az átirat feliratként jelenik meg rajta, a lejátszással együtt haladva.
+Alatta látszik a teljes átirat: bármelyik mondatra kattintva oda ugrik a videó.
+
+- YouTube-videónál a YouTube saját lejátszója szól, a felirat a program sajátja.
+- Saját fájlnál (mp4, mov, m4a, mp3, wav…) a böngésző játssza le, ugrálható.
+- A **Teljes képernyő felirattal** gombbal teljes képernyőn is látszik a felirat.
+  (A lejátszók saját teljes képernyős gombja eltakarná.)
+- A felirat mérete az **A−/A+** gombokkal állítható, a program megjegyzi.
+- A lejátszó oldal csak ezen a gépen érhető el, és csak amíg a Hangátíró fut.
 
 ### Groq mód
 
