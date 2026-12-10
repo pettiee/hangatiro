@@ -170,6 +170,7 @@ pub fn atiras(
     modell: &Path,
     hang: &[f32],
     nyelv: &str,
+    szotar: &str,
     uj_szegmens: SzegmensFv,
     haladas: HaladasFv,
     elolrol: impl Fn(),
@@ -177,7 +178,7 @@ pub fn atiras(
 ) -> Result<(Vec<Szegmens>, bool), String> {
     let gpu_elerheto = cfg!(target_os = "macos");
     if gpu_elerheto {
-        match egy_futas(modell, hang, nyelv, true, uj_szegmens.clone(), haladas.clone(), leallitas.clone()) {
+        match egy_futas(modell, hang, nyelv, szotar, true, uj_szegmens.clone(), haladas.clone(), leallitas.clone()) {
             Ok(sz) => return Ok((sz, true)),
             Err(e) => {
                 if leallitas.load(Ordering::Relaxed) {
@@ -188,13 +189,14 @@ pub fn atiras(
             }
         }
     }
-    egy_futas(modell, hang, nyelv, false, uj_szegmens, haladas, leallitas).map(|sz| (sz, false))
+    egy_futas(modell, hang, nyelv, szotar, false, uj_szegmens, haladas, leallitas).map(|sz| (sz, false))
 }
 
 fn egy_futas(
     modell: &Path,
     hang: &[f32],
     nyelv: &str,
+    szotar: &str,
     gpu: bool,
     uj_szegmens: SzegmensFv,
     haladas: HaladasFv,
@@ -218,6 +220,10 @@ fn egy_futas(
         .min(8) as i32;
     p.set_n_threads(szalak);
     p.set_language(Some(nyelv));
+    // saját szótár: a Whisper „előzményként” kapja, így a neveket ezekkel a betűkkel írja
+    if !szotar.is_empty() {
+        p.set_initial_prompt(szotar);
+    }
     p.set_translate(false);
     p.set_print_progress(false);
     p.set_print_realtime(false);
@@ -269,6 +275,164 @@ fn egy_futas(
         }
     }
     Ok(ki)
+}
+
+// ---------------------------------------------------------------------------
+// Saját szótár
+// ---------------------------------------------------------------------------
+
+/// A szótár mezőből (vesszővel, pontosvesszővel vagy sortöréssel elválasztva) a szavak listája.
+pub fn szotar_szavak(szoveg: &str) -> Vec<String> {
+    let mut ki: Vec<String> = Vec::new();
+    for sz in szoveg.split([',', ';', '\n']) {
+        let sz = sz.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !sz.is_empty() && !ki.iter().any(|k| k.to_lowercase() == sz.to_lowercase()) {
+            ki.push(sz);
+        }
+    }
+    ki
+}
+
+/// A Whispernek adott szöveg a szótárból. A Whisper ezt az előző mondatnak tekinti,
+/// ezért egyszerű felsorolás, nyelvtől független. Legfeljebb kb. 600 karakter
+/// (a Whisper és a Groq is kb. 220 tokent vesz figyelembe).
+pub fn szotar_prompt(szoveg: &str) -> String {
+    let mut ki = String::new();
+    for sz in szotar_szavak(szoveg) {
+        if ki.chars().count() + sz.chars().count() + 2 > 600 {
+            break;
+        }
+        if !ki.is_empty() {
+            ki.push_str(", ");
+        }
+        ki.push_str(&sz);
+    }
+    if !ki.is_empty() {
+        ki.push('.');
+    }
+    ki
+}
+
+// ---------------------------------------------------------------------------
+// Feliratszabványos tördelés
+// ---------------------------------------------------------------------------
+
+/// Feliratsorok legnagyobb hossza (a Netflix- és BBC-ajánlások szerint kb. 42 karakter).
+pub const SOR_MAX: usize = 42;
+
+/// Szöveg két sorra bontása (ha kell), a lehető legegyenletesebben, szóhatáron.
+fn ket_sorra(szoveg: &str, max: usize) -> String {
+    let karakterek: Vec<char> = szoveg.chars().collect();
+    let n = karakterek.len();
+    if n <= max {
+        return szoveg.to_string();
+    }
+    // a középhez legközelebbi szóköz, ahol mindkét sor elfér
+    let mut legjobb: Option<usize> = None;
+    for (i, c) in karakterek.iter().enumerate() {
+        if *c == ' ' && i <= max && n - i - 1 <= max {
+            let tav = (i as i64 - n as i64 / 2).abs();
+            if legjobb.map_or(true, |b| tav < (b as i64 - n as i64 / 2).abs()) {
+                legjobb = Some(i);
+            }
+        }
+    }
+    // ha nincs ilyen (nagyon hosszú szavak), az utolsó szóköz a sorhatár előtt
+    let vagas = legjobb.or_else(|| karakterek[..max.min(n)].iter().rposition(|c| *c == ' '));
+    match vagas {
+        Some(i) => {
+            let a: String = karakterek[..i].iter().collect();
+            let b: String = karakterek[i + 1..].iter().collect();
+            format!("{}\n{}", a.trim_end(), b.trim_start())
+        }
+        None => szoveg.to_string(),
+    }
+}
+
+/// Egy túl hosszú szöveg darabolása legfeljebb `hatar` karakteres részekre;
+/// a vágás lehetőleg mondatvégre, aztán vesszőre, végül szóközre esik.
+fn darabol(szoveg: &str, hatar: usize) -> Vec<String> {
+    let mut ki = Vec::new();
+    let mut maradek: Vec<char> = szoveg.chars().collect();
+    while maradek.len() > hatar {
+        let also = hatar / 2;
+        let pontszam = |i: usize| -> Option<i32> {
+            // i: a vágás helye (az i. karakter után)
+            let c = maradek[i];
+            let kov = maradek.get(i + 1).copied().unwrap_or(' ');
+            if kov != ' ' {
+                return None;
+            }
+            Some(match c {
+                '.' | '!' | '?' | '…' => 3,
+                ',' | ';' | ':' | '–' | '-' => 2,
+                _ => 1,
+            })
+        };
+        let mut legjobb: Option<(i32, usize)> = None;
+        for i in also..hatar.min(maradek.len() - 1) {
+            if let Some(p) = pontszam(i) {
+                // azonos pontszámnál a hosszabb darab a jobb (kevesebb felirat)
+                if legjobb.map_or(true, |(bp, _)| p >= bp) {
+                    legjobb = Some((p, i));
+                }
+            }
+        }
+        let vagas = match legjobb {
+            Some((_, i)) => i + 1,
+            None => hatar, // szóköz sincs: kemény vágás
+        };
+        let darab: String = maradek[..vagas].iter().collect();
+        ki.push(darab.trim().to_string());
+        maradek = maradek[vagas..].iter().copied().skip_while(|c| *c == ' ').collect();
+    }
+    let utolso: String = maradek.iter().collect();
+    if !utolso.trim().is_empty() {
+        ki.push(utolso.trim().to_string());
+    }
+    ki
+}
+
+/// Feliratszabványos tördelés: minden felirat legfeljebb két, `SOR_MAX` karakteres sor.
+/// A túl hosszú szegmenseket több feliratra bontja, az időt a szöveg hossza szerint osztva el.
+/// A kétnyelvű (már kétsoros) szegmensek változatlanok maradnak.
+pub fn tordeles(szegmensek: &[Szegmens]) -> Vec<Szegmens> {
+    let mut ki = Vec::with_capacity(szegmensek.len());
+    for s in szegmensek {
+        if s.szoveg.contains('\n') || s.szoveg.chars().count() <= SOR_MAX {
+            ki.push(s.clone());
+            continue;
+        }
+        // egy felirat legfeljebb két teljes sor; kis ráhagyással, hogy a két sor tényleg kijöjjön
+        let darabok = darab_hatarral(&s.szoveg);
+        let osszes: usize = darabok.iter().map(|d| d.chars().count()).sum::<usize>().max(1);
+        let hossz = (s.veg_ms - s.kezdet_ms).max(0);
+        let mut eddig = 0usize;
+        for d in darabok {
+            let n = d.chars().count();
+            let kezdet = s.kezdet_ms + hossz * eddig as i64 / osszes as i64;
+            eddig += n;
+            let veg = s.kezdet_ms + hossz * eddig as i64 / osszes as i64;
+            ki.push(Szegmens { kezdet_ms: kezdet, veg_ms: veg, szoveg: ket_sorra(&d, SOR_MAX) });
+        }
+    }
+    ki
+}
+
+/// Darabolás úgy, hogy minden darab kiférjen két sorba.
+fn darab_hatarral(szoveg: &str) -> Vec<String> {
+    let mut hatar = 2 * SOR_MAX - 4;
+    loop {
+        let d = darabol(szoveg, hatar);
+        if d.iter().all(|x| {
+            let s = ket_sorra(x, SOR_MAX);
+            s.lines().count() <= 2 && s.lines().all(|l| l.chars().count() <= SOR_MAX)
+        }) || hatar < SOR_MAX
+        {
+            return d;
+        }
+        hatar -= 6;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -345,6 +509,49 @@ mod tests {
 
     fn sz(a: i64, b: i64, t: &str) -> Szegmens {
         Szegmens { kezdet_ms: a, veg_ms: b, szoveg: t.into() }
+    }
+
+    #[test]
+    fn szotar() {
+        assert_eq!(szotar_szavak("Pettiee, Smart Day;  Kovács   Péter\nsmart day,,"), vec!["Pettiee", "Smart Day", "Kovács Péter"]);
+        assert_eq!(szotar_prompt("Pettiee, Smart Day"), "Pettiee, Smart Day.");
+        assert_eq!(szotar_prompt("  "), "");
+        assert!(szotar_prompt(&"hosszúszó, ".repeat(200)).chars().count() <= 601);
+    }
+
+    #[test]
+    fn tordeles_rovid_es_ket_sor() {
+        let s = vec![sz(0, 1000, "Rövid mondat.")];
+        assert_eq!(tordeles(&s), s);
+        let t = tordeles(&[sz(0, 4000, "Holnap délelőtt tízkor megyek a fogorvoshoz, utána bevásárlás.")]);
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].szoveg, "Holnap délelőtt tízkor megyek a\nfogorvoshoz, utána bevásárlás.");
+    }
+
+    #[test]
+    fn tordeles_hosszu_szegmens() {
+        let szoveg = "Ez egy nagyon hosszú mondat, amit a beszélő egy levegővel mondott el. Utána jött még egy mondat, amely szintén elég hosszú ahhoz, hogy ne férjen el egy feliratban, és még tovább is tart.";
+        let t = tordeles(&[sz(10_000, 20_000, szoveg)]);
+        assert!(t.len() >= 3, "{t:?}");
+        for f in &t {
+            let sorok: Vec<&str> = f.szoveg.lines().collect();
+            assert!(sorok.len() <= 2, "{f:?}");
+            assert!(sorok.iter().all(|l| l.chars().count() <= SOR_MAX), "{f:?}");
+        }
+        // az idők folytonosak és lefedik az eredetit
+        assert_eq!(t[0].kezdet_ms, 10_000);
+        assert_eq!(t.last().unwrap().veg_ms, 20_000);
+        for w in t.windows(2) {
+            assert_eq!(w[0].veg_ms, w[1].kezdet_ms);
+        }
+        // az első felirat mondatvégnél ér véget
+        assert!(t[0].szoveg.ends_with("el."), "{:?}", t[0].szoveg);
+        // egyetlen szó sem veszett el
+        let vissza: String = t.iter().map(|f| f.szoveg.replace('\n', " ")).collect::<Vec<_>>().join(" ");
+        assert_eq!(vissza, szoveg);
+        // kétnyelvű szegmens változatlan
+        let k = sz(0, 1, "Hosszú eredeti mondat, ami bőven több mint negyvenkét karakter\nLong translation");
+        assert_eq!(tordeles(&[k.clone()]), vec![k]);
     }
 
     #[test]

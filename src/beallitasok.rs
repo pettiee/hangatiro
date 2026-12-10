@@ -17,6 +17,13 @@ pub struct Beallitasok {
     pub idobelyegek: bool,
     /// a fordítás célnyelve (forditas::NYELVEK indexe)
     pub forditas_nyelv: usize,
+    /// saját szótár: nevek, szakszavak vesszővel elválasztva
+    pub szotar: String,
+    /// feliratszabványos tördelés (2 × 42 karakter) az SRT-ben és a lejátszóban
+    pub tordeles: bool,
+    /// több fájl átírásakor automatikus mentés a fájlok mellé
+    pub koteg_txt: bool,
+    pub koteg_srt: bool,
 }
 
 impl Default for Beallitasok {
@@ -29,6 +36,10 @@ impl Default for Beallitasok {
             nyelv: 0,
             idobelyegek: true,
             forditas_nyelv: 0,
+            szotar: String::new(),
+            tordeles: true,
+            koteg_txt: true,
+            koteg_srt: true,
         }
     }
 }

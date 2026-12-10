@@ -64,10 +64,14 @@ fn szerver() -> Result<&'static Szerver, String> {
 }
 
 /// Megnyitja a lejátszót a böngészőben.
-pub fn megnyitas(cim: &str, media: Media, adat: Adatforras) -> Result<(), String> {
+/// `kezdes`: ha meg van adva, a lejátszás ettől a másodperctől indul.
+pub fn megnyitas(cim: &str, media: Media, adat: Adatforras, kezdes: Option<f64>) -> Result<(), String> {
     let sz = szerver()?;
     *sz.aktualis.lock().unwrap() = Some(Lejatszas { cim: cim.to_string(), media, adat });
-    let url = format!("http://127.0.0.1:{}/{}/", sz.port, sz.token);
+    let mut url = format!("http://127.0.0.1:{}/{}/", sz.port, sz.token);
+    if let Some(t) = kezdes {
+        url.push_str(&format!("#t={:.1}", t.max(0.0)));
+    }
     let parancs = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     std::process::Command::new(parancs)
         .arg(&url)
@@ -317,6 +321,8 @@ const stage = document.getElementById("stage"), cap = document.getElementById("c
 const lista = document.getElementById("lista"), allapot = document.getElementById("allapot");
 let szeg = [], kesz = false, aktiv = -1, sorok = [];
 let ido = () => 0, ugras = () => {};
+// az alkalmazásból kapott kezdőidő (pl. egy összefoglaló-pontra kattintva): #t=123.4
+const KEZD = parseFloat((location.hash.match(/t=([\d.]+)/) || [])[1] || "0");
 
 function fmt(t){ t = Math.max(0, Math.floor(t)); const h = Math.floor(t/3600), m = Math.floor(t/60)%60, s = t%60;
   return (h ? h + ":" + String(m).padStart(2,"0") : String(m).padStart(2,"0")) + ":" + String(s).padStart(2,"0"); }
@@ -375,8 +381,8 @@ if (B.fajta === "youtube"){
   const d = document.createElement("div"); d.id = "yt"; stage.prepend(d);
   window.onYouTubeIframeAPIReady = () => {
     const p = new YT.Player("yt", { videoId: B.ytId,
-      playerVars: { playsinline: 1, rel: 0, fs: 0, cc_load_policy: 0, iv_load_policy: 3, origin: location.origin },
-      events: { onError: e => { document.getElementById("megj").textContent =
+      playerVars: { playsinline: 1, rel: 0, fs: 0, cc_load_policy: 0, iv_load_policy: 3, origin: location.origin, start: Math.floor(KEZD) },
+      events: { onReady: () => { if (KEZD > 0) { p.seekTo(KEZD, true); p.playVideo(); } }, onError: e => { document.getElementById("megj").textContent =
         "A YouTube nem engedi ezt a videót beágyazva lejátszani (hibakód: " + e.data + "). Az átirat és a felirat letöltése ettől még működik."; } } });
     ido = () => (p.getCurrentTime ? p.getCurrentTime() : 0);
     ugras = t => { p.seekTo(t, true); p.playVideo(); };
@@ -393,6 +399,7 @@ if (B.fajta === "youtube"){
   stage.prepend(v);
   ido = () => v.currentTime;
   ugras = t => { v.currentTime = t; v.play(); };
+  if (KEZD > 0) v.addEventListener("loadedmetadata", () => { v.currentTime = KEZD; v.play().catch(() => {}); }, { once: true });
   v.addEventListener("error", () => { document.getElementById("megj").textContent =
     "A böngésző nem tudja lejátszani ezt a fájlformátumot. Az mp4, mov, m4a, mp3 és wav fájlok biztosan működnek."; });
   if (B.video) document.getElementById("megj").textContent = "Tipp: a „Teljes képernyő felirattal” gombbal a felirat teljes képernyőn is látszik.";

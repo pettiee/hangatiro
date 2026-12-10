@@ -25,12 +25,51 @@ Hang- és videófájlok átírása szöveggé Macen, a Whisper beszédfelismerő
 ## Használat
 
 1. Válassz **modellt** és **nyelvet** a jobb felső sarokban.
-2. Húzz egy hang- vagy videófájlt az ablakba, kattints a **Fájl kiválasztása…** gombra
+2. Húzz egy hang- vagy videófájlt az ablakba, kattints a **Fájl(ok) kiválasztása…** gombra
    (mp3, m4a, aac, wav, flac, ogg, aiff, caf, mp4, mov, mkv…), vagy illessz be egy YouTube-linket.
+   Több fájlt vagy egy egész mappát is ráhúzhatsz (lásd lent).
 3. A szöveg menet közben jelenik meg. A végén:
    - **Másolás**: a vágólapra
    - **Mentés szövegként (.txt)**: folyó szöveg, vagy az **Időbélyegek** bekapcsolásával soronként időponttal
    - **Mentés feliratként (.srt)**: videólejátszókhoz és vágóprogramokhoz
+
+### Saját szótár
+
+A **Szótár** mezőbe írd be vesszővel elválasztva a gyakori neveket és szakszavakat
+(pl. `Pettiee, Smart Day, Kovács Péter`). A beszédfelismerő ezeket részesíti előnyben, és
+pontosan így írja le őket; a fordítás és az összefoglaló is ezt az írásmódot használja.
+Helyi és Groq módban is működik. Kb. 600 karakternyi szót vesz figyelembe.
+
+### Több fájl egyszerre
+
+Húzz az ablakba több fájlt vagy egy egész mappát (almappákkal együtt), vagy használd a
+**Fájl(ok) kiválasztása…** / **Mappa…** gombot. A program sorban átírja mindet, és az
+átiratot **a fájlok mellé menti** (.txt és/vagy .srt, a ráhúzási terület alatti pipák szerint).
+Meglévő fájlt nem ír felül: ha már van `felvetel.txt`, az új `felvetel (átirat).txt` lesz.
+A lista mutatja az állapotot; a **Megnyitás** gombbal bármelyik átirat betölthető
+(lejátszáshoz, fordításhoz, összefoglalóhoz), a **Finderben** gomb megmutatja a fájlt.
+
+### Összefoglaló és kérdezés
+
+Az átirat felett három fül van: **Átirat**, **Összefoglaló**, **Kérdezés**.
+
+- **Összefoglaló**: rövid összefoglaló, kulcspontok, döntések és teendők (felelőssel,
+  határidővel, ha elhangzott). Minden pont mellett ott az időpont: rákattintva a lejátszó
+  onnan indul. Másolható, és elmenthető Markdown-fájlként (.md).
+- **Kérdezés**: kérdezz az átiratról („Mit mondott a határidőről?”, „Ki mit vállalt?”).
+  A válasz mellett látszik, hol hangzott el, és oda lehet ugrani.
+- Mindkettő a Groq nyelvi modelljét használja (ugyanaz az API-kulcs), helyi átírás után is.
+  A Groq ingyenes keretének percenkénti korlátja miatt a hosszú átiratot részletekben
+  foglalja össze, kérdésnél pedig csak a kérdéshez illő részeket küldi el.
+
+Az **Átirat** fülön az időbélyegekre kattintva is onnan indul a lejátszás.
+
+### Feliratszabványos tördelés
+
+Bekapcsolva (alapból be van kapcsolva) a feliratban legfeljebb 2 sor × 42 karakter áll,
+ahogy a profi feliratoknál szokás; a túl hosszú mondatokat a program több feliratra bontja
+(lehetőleg mondat- vagy tagmondathatáron), az időt a szöveg hossza szerint osztva el.
+Az .srt mentésre és a lejátszóra vonatkozik, a .txt-re nem.
 
 ### YouTube-videók
 

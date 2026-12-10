@@ -36,6 +36,11 @@ jobs:
           grep -qi "test" atirat.txt || { echo "HIBA: hiányzik a 'test' szó"; exit 1; }
           grep -qi "weather" atirat.txt || { echo "HIBA: hiányzik a 'weather' szó"; exit 1; }
           echo "A próba-átírás sikerült."
+          # ugyanez saját szótárral (a szótár nem ronthatja el az átírást)
+          "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en "Pettiee, Smart Day" > atirat2.txt
+          cat atirat2.txt
+          grep -qi "weather" atirat2.txt || { echo "HIBA: a szótáras átírás hibás"; exit 1; }
+          echo "A szótáras átírás is sikerült."
 
       - name: A helyi modellek letöltési címeinek ellenőrzése
         shell: bash -euo pipefail {0}

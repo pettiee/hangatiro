@@ -156,6 +156,7 @@ pub fn atiras(
     modell: &str,
     hang: &[f32],
     nyelv: &str,
+    szotar: &str,
     uj_szegmens: SzegmensFv,
     haladas: HaladasFv,
     leallitas: Arc<AtomicBool>,
@@ -189,6 +190,9 @@ pub fn atiras(
         ];
         if nyelv != "auto" {
             mezok.push(("language", nyelv));
+        }
+        if !szotar.is_empty() {
+            mezok.push(("prompt", szotar));
         }
         let torzs = multipart(&hatar, &mezok, &wav_adat);
 
