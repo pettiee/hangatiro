@@ -47,6 +47,7 @@ fn ytdlp_utvonal() -> PathBuf {
 /// különben minden letöltésnél felvillanna egy fekete ablak), és UTF-8 kimenettel,
 /// hogy az ékezetes címek és mappanevek épen jöjjenek át.
 fn ytdlp_parancs(ytdlp: &Path) -> Command {
+    #[allow(unused_mut)] // csak Windowson módosítjuk
     let mut c = Command::new(ytdlp);
     #[cfg(windows)]
     {
@@ -54,6 +55,7 @@ fn ytdlp_parancs(ytdlp: &Path) -> Command {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         c.creation_flags(CREATE_NO_WINDOW);
         c.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+        c.args(["--encoding", "utf-8"]);
     }
     c
 }
@@ -163,22 +165,25 @@ fn letoltes_egyszer(
     // a hibakimenetet külön szálon gyűjtjük, hogy ne akadjon el a folyamat
     let mut stderr = gyerek.stderr.take().unwrap();
     let hibak = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stderr.read_to_string(&mut s);
-        s
+        // nem UTF-8 bájtok esetén se vesszen el az egész hibaüzenet
+        let mut b = Vec::new();
+        let _ = stderr.read_to_end(&mut b);
+        String::from_utf8_lossy(&b).into_owned()
     });
 
     let mut id = String::new();
     let mut cim = String::new();
     let mut fajl: Option<PathBuf> = None;
     let stdout = gyerek.stdout.take().unwrap();
-    for sor in BufReader::new(stdout).lines() {
+    for sor in BufReader::new(stdout).split(b'\n') {
         if leallitas.load(Ordering::Relaxed) {
             let _ = gyerek.kill();
             let _ = gyerek.wait();
             return Err("Leállítva.".into());
         }
         let Ok(sor) = sor else { break };
+        let sor = String::from_utf8_lossy(&sor);
+        let sor = sor.trim_end_matches('\r');
         if let Some(p) = sor.strip_prefix("HANGATIRO_PROG ") {
             if let Ok(v) = p.trim().trim_end_matches('%').trim().parse::<f32>() {
                 haladas(v.clamp(0.0, 100.0));
