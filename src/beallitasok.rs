@@ -1,6 +1,8 @@
 //! A beállítások (és a Groq API-kulcs) mentése a gépen:
-//! ~/Library/Application Support/Hangatiro/beallitasok.json
-//! A fájlt csak a felhasználó olvashatja (0600).
+//! ~/Library/Application Support/Hangatiro/beallitasok.json (Macen),
+//! %APPDATA%\\Hangatiro\\beallitasok.json (Windowson).
+//! Macen a fájlt csak a felhasználó olvashatja (0600); Windowson az %APPDATA%
+//! mappa eleve csak a felhasználóé.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -45,10 +47,7 @@ impl Default for Beallitasok {
 }
 
 fn utvonal() -> PathBuf {
-    crate::modellek::mappa()
-        .parent()
-        .map(|p| p.join("beallitasok.json"))
-        .unwrap_or_else(|| "beallitasok.json".into())
+    crate::modellek::program_mappa().join("beallitasok.json")
 }
 
 pub fn betoltes() -> Beallitasok {

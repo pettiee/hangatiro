@@ -1,7 +1,7 @@
 //! Hangátíró – hangfájlok átírása szöveggé a Whisper modellel.
 //!
 //! Két feldolgozási mód van:
-//! * helyben, a gépen (whisper.cpp, Macen a grafikus egységen),
+//! * helyben, a gépen (whisper.cpp; Macen a grafikus egységen, Windowson a processzoron),
 //! * a Groq felhőszolgáltatással (saját API-kulccsal), ami sokkal gyorsabb.
 //!
 //! Ráhúzol egy hang- vagy videófájlt (vagy többet, egy egész mappát), vagy beillesztesz
@@ -99,7 +99,7 @@ impl Forras {
                     .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
                     .collect();
                 let nev = nev.trim().chars().take(100).collect::<String>();
-                let letoltesek = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads"));
+                let letoltesek = Some(modellek::sajat_mappa().join("Downloads"));
                 (letoltesek, if nev.is_empty() { "atirat".into() } else { nev })
             }
         }
@@ -1195,8 +1195,10 @@ impl Alkalmazas {
                             if !dolgozik && ui.small_button("Megnyitás").clicked() {
                                 megnyit = Some(i);
                             }
-                            if cfg!(target_os = "macos") && ui.small_button("Finderben").clicked() {
-                                let _ = std::process::Command::new("open").arg("-R").arg(&e.fajl).spawn();
+                            if cfg!(any(target_os = "macos", windows))
+                                && ui.small_button(if cfg!(windows) { "Fájlkezelőben" } else { "Finderben" }).clicked()
+                            {
+                                mutatas_mappaban(&e.fajl);
                             }
                         }
                     });
@@ -1791,6 +1793,25 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
     }
 }
 
+/// Megmutatja a fájlt a Finderben (Mac) vagy a Fájlkezelőben (Windows), kijelölve.
+fn mutatas_mappaban(fajl: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg("-R").arg(fajl).spawn();
+    }
+    #[cfg(windows)]
+    {
+        // az explorer a /select,"útvonal" alakot várja egyben, a szokásos idézés nélkül
+        use std::os::windows::process::CommandExt;
+        let mut arg = std::ffi::OsString::from("/select,\"");
+        arg.push(fajl.as_os_str());
+        arg.push("\"");
+        let _ = std::process::Command::new("explorer.exe").raw_arg(arg).spawn();
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = fajl;
+}
+
 fn main() -> eframe::Result {
     motor::naplo_elnemitas();
 
@@ -1806,6 +1827,15 @@ fn main() -> eframe::Result {
             .with_min_inner_size([660.0, 520.0])
             .with_drag_and_drop(true),
         ..Default::default()
+    };
+    // Windowson az ablak és a tálca ikonja (Macen az .app csomag ikonja látszik)
+    #[cfg(windows)]
+    let opciok = {
+        let mut o = opciok;
+        if let Ok(ikon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/ikon.png")) {
+            o.viewport = o.viewport.with_icon(ikon);
+        }
+        o
     };
     eframe::run_native(
         "Hangátíró",

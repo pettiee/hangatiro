@@ -1,0 +1,184 @@
+name: Fordítás (Mac és Windows)
+
+# Minden feltöltéskor (push) lefut, és kézzel is elindítható az Actions fülön.
+# Pull requestnél is lefut próbaként, de akkor nem tesz közzé kiadást.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # a kész app kiadásként (Release) való közzétételéhez
+
+jobs:
+  mac:
+    runs-on: macos-26   # Apple Silicon (M1-es) Mac
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust frissítése
+        run: rustup update stable && rustup default stable
+
+      - name: Hangátíró.app elkészítése
+        run: sh app-keszites.sh
+
+      - name: Próba-átírás valódi hanggal
+        shell: bash -euo pipefail {0}
+        run: |
+          # angol próbamondat a Mac beépített felolvasójával, m4a-ba alakítva
+          say -o proba.wav --data-format=LEI16@22050 "Hello, this is a test of the transcription program. The weather is nice today."
+          afconvert proba.wav proba.m4a -f m4af -d aac
+          # a legkisebb modell (75 MB) elég a működés ellenőrzéséhez
+          curl -sL -o tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+          "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en > atirat.txt
+          echo "--- átirat ---"; cat atirat.txt
+          # a lépés csak akkor sikeres, ha a szövegben tényleg benne vannak a kimondott szavak
+          grep -qi "test" atirat.txt || { echo "HIBA: hiányzik a 'test' szó"; exit 1; }
+          grep -qi "weather" atirat.txt || { echo "HIBA: hiányzik a 'weather' szó"; exit 1; }
+          echo "A próba-átírás sikerült."
+          # ugyanez saját szótárral (a szótár nem ronthatja el az átírást)
+          "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en "Pettiee, Smart Day" > atirat2.txt
+          cat atirat2.txt
+          grep -qi "weather" atirat2.txt || { echo "HIBA: a szótáras átírás hibás"; exit 1; }
+          echo "A szótáras átírás is sikerült."
+
+      - name: A helyi modellek letöltési címeinek ellenőrzése
+        shell: bash -euo pipefail {0}
+        run: |
+          for f in ggml-base.bin ggml-small.bin ggml-large-v3-turbo-q5_0.bin ggml-large-v3-turbo.bin ggml-large-v3-q5_0.bin ggml-large-v3.bin; do
+            meret=$(curl -sIL "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$f" | tr -d '\r' | awk 'tolower($1)=="content-length:"{m=$2} END{print m}')
+            echo "$f: $((meret / 1000000)) MB"
+            [ "${meret:-0}" -gt 50000000 ] || { echo "HIBA: $f nem érhető el"; exit 1; }
+          done
+
+      - name: YouTube-próba (tájékoztató jellegű)
+        # a YouTube gyakran letiltja a szerverközpontok gépeit, ezért ez a lépés nem állítja meg a kiadást
+        continue-on-error: true
+        shell: bash -euo pipefail {0}
+        run: |
+          "Hangátíró.app/Contents/MacOS/hangatiro" --yt-teszt "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+
+      - name: Becsomagolás zipbe
+        run: ditto -c -k --keepParent "Hangátíró.app" Hangatiro-mac.zip
+
+      - name: Feltöltés az Actions oldalra
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hangatiro-mac
+          path: Hangatiro-mac.zip
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      # ne a fordítógép processzorára optimalizáljon (különben más gépen összeomolhat),
+      # hanem általános AVX2-es x64 processzorra (kb. 2013 utáni Intel/AMD)
+      GGML_NATIVE: "OFF"
+      GGML_AVX2: "ON"
+      GGML_FMA: "ON"
+      GGML_F16C: "ON"
+      # a C futtatókönyvtár az .exe-be kerül (lásd .cargo/config.toml)
+      CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+      CMAKE_POLICY_DEFAULT_CMP0091: NEW
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust frissítése
+        run: rustup update stable && rustup default stable
+
+      - name: Fordítás
+        run: cargo build --release
+
+      - name: Az .exe ellenőrzése (nem kell hozzá külön Visual C++ csomag)
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $fuggosegek = & $dumpbin.FullName /dependents target\release\hangatiro.exe
+          $fuggosegek | Select-String "\.dll"
+          if ($fuggosegek -match "VCRUNTIME|MSVCP|vcomp") { throw "HIBA: az .exe a Visual C++ futtatókönyvtárat igényli" }
+          "Méret: {0:N1} MB" -f ((Get-Item target\release\hangatiro.exe).Length / 1MB)
+
+      - name: Próba-átírás valódi hanggal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # angol próbamondat a Windows beépített felolvasójával (System.Speech)
+          Add-Type -AssemblyName System.Speech
+          $hang = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $hang.GetInstalledVoices() | ForEach-Object { "Hang: " + $_.VoiceInfo.Name }
+          $formatum = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(22050, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+          $hang.SetOutputToWaveFile("$PWD\proba.wav", $formatum)
+          $hang.Speak("Hello, this is a test of the transcription program. The weather is nice today.")
+          $hang.Dispose()
+          # a legkisebb modell (75 MB) elég a működés ellenőrzéséhez
+          curl.exe -sL -o tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+
+          # ablakos program, ezért Start-Process-szel futtatjuk, a kimenetet fájlba irányítva
+          function Atiras($argumentumok, $kimenet) {
+            $p = Start-Process -FilePath target\release\hangatiro.exe -ArgumentList $argumentumok `
+              -NoNewWindow -Wait -PassThru -RedirectStandardOutput $kimenet -RedirectStandardError "$kimenet.hiba"
+            Get-Content "$kimenet.hiba" -Encoding utf8
+            "--- átirat ($kimenet) ---"
+            Get-Content $kimenet -Encoding utf8
+            if ($p.ExitCode -ne 0) { throw "HIBA: a program $($p.ExitCode) kóddal állt le" }
+          }
+          Atiras '--teszt tiny.bin proba.wav en' atirat.txt
+          $szoveg = Get-Content atirat.txt -Raw -Encoding utf8
+          # a lépés csak akkor sikeres, ha a szövegben tényleg benne vannak a kimondott szavak
+          if ($szoveg -notmatch "test") { throw "HIBA: hiányzik a 'test' szó" }
+          if ($szoveg -notmatch "weather") { throw "HIBA: hiányzik a 'weather' szó" }
+          "A próba-átírás sikerült."
+          # ugyanez saját szótárral (a szótár nem ronthatja el az átírást)
+          Atiras '--teszt tiny.bin proba.wav en "Pettiee, Smart Day"' atirat2.txt
+          if ((Get-Content atirat2.txt -Raw -Encoding utf8) -notmatch "weather") { throw "HIBA: a szótáras átírás hibás" }
+          "A szótáras átírás is sikerült."
+
+      - name: YouTube-próba (tájékoztató jellegű)
+        # a YouTube gyakran letiltja a szerverközpontok gépeit, ezért ez a lépés nem állítja meg a kiadást
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath target\release\hangatiro.exe -ArgumentList '--yt-teszt "https://www.youtube.com/watch?v=jNQXAC9IVRw"' `
+            -NoNewWindow -Wait -PassThru -RedirectStandardOutput yt.txt -RedirectStandardError yt.hiba
+          Get-Content yt.hiba, yt.txt -Encoding utf8
+          if (Test-Path "$env:APPDATA\Hangatiro\yt-dlp.exe") { "A yt-dlp.exe a helyén van: $env:APPDATA\Hangatiro" }
+          exit $p.ExitCode
+
+      - name: Becsomagolás zipbe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory Hangatiro | Out-Null
+          Copy-Item target\release\hangatiro.exe Hangatiro\Hangatiro.exe
+          Compress-Archive -Path Hangatiro -DestinationPath Hangatiro-windows.zip
+
+      - name: Feltöltés az Actions oldalra
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hangatiro-windows
+          path: Hangatiro-windows.zip
+
+  kozzetetel:
+    # csak a main ágra feltöltéskor (vagy kézi indításkor), és csak ha mindkét fordítás sikerült
+    if: github.event_name != 'pull_request'
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Közzététel a Releases oldalon (legújabb változat)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la
+          gh release delete legujabb --yes --cleanup-tag || true
+          gh release create legujabb Hangatiro-mac.zip Hangatiro-windows.zip \
+            --title "Hangátíró – legújabb változat" \
+            --notes "Automatikusan fordítva. Hangatiro-mac.zip: Apple Silicon (M1/M2/M3/M4) Macre. Hangatiro-windows.zip: 64 bites Windows 10/11-re (a helyi átírás a processzoron fut). Commit: ${GITHUB_SHA::7}" \
+            --target "$GITHUB_SHA"

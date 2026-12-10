@@ -1,0 +1,4 @@
+# Windowson a C futtatókönyvtár (CRT) az .exe-be kerül, így nem kell hozzá külön
+# telepíteni a Visual C++ Redistributable csomagot.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

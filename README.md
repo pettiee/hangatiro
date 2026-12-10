@@ -1,8 +1,9 @@
 # Hangátíró
 
-Hang- és videófájlok átírása szöveggé Macen, a Whisper beszédfelismerővel. Két módja van:
+Hang- és videófájlok átírása szöveggé Macen és Windowson, a Whisper beszédfelismerővel. Két módja van:
 
-- **Helyben (a gépen)**: whisper.cpp az M1/M2/M3/M4 grafikus egységén. Nem kell internet
+- **Helyben (a gépen)**: whisper.cpp, Macen az M1/M2/M3/M4 grafikus egységén, Windowson
+  (egyelőre) a processzoron, ami lassabb: ott a Gyors vagy a Közepes modell ajánlott. Nem kell internet
   (a modell első letöltése után), nincs előfizetés, és a felvételeid nem kerülnek fel sehova.
 - **Groq (felhő)**: ugyanaz a Whisper modell a Groq szerverein, a saját API-kulcsoddal.
   Egy órás felvétel is pár másodperc alatt kész, és nagyon olcsó (van ingyenes keret is).
@@ -21,6 +22,15 @@ Hang- és videófájlok átírása szöveggé Macen, a Whisper beszédfelismerő
    ```
    xattr -dr com.apple.quarantine /Applications/Hangátíró.app
    ```
+
+**[Hangátíró letöltése (Windows 10/11, 64 bites)](https://github.com/pettiee/hangatiro/releases/latest/download/Hangatiro-windows.zip)**
+
+1. Töltsd le, kattints rá jobb gombbal → **Összes kibontása…**
+2. Indítsd el a **Hangatiro.exe**-t (a mappát bárhová áthelyezheted, telepíteni nem kell).
+3. Első indításkor a Windows SmartScreen figyelmeztethet („A Windows megvédte a számítógépet”).
+   Kattints a **További információ**, majd a **Futtatás mindenképp** gombra. Ezt csak egyszer kell.
+
+A Windows-változathoz 2013 utáni (AVX2-t ismerő) Intel vagy AMD processzor kell.
 
 ## Használat
 
@@ -47,7 +57,7 @@ Húzz az ablakba több fájlt vagy egy egész mappát (almappákkal együtt), va
 átiratot **a fájlok mellé menti** (.txt és/vagy .srt, a ráhúzási terület alatti pipák szerint).
 Meglévő fájlt nem ír felül: ha már van `felvetel.txt`, az új `felvetel (átirat).txt` lesz.
 A lista mutatja az állapotot; a **Megnyitás** gombbal bármelyik átirat betölthető
-(lejátszáshoz, fordításhoz, összefoglalóhoz), a **Finderben** gomb megmutatja a fájlt.
+(lejátszáshoz, fordításhoz, összefoglalóhoz), a **Finderben** (Windowson **Fájlkezelőben**) gomb megmutatja a fájlt.
 
 ### Összefoglaló és kérdezés
 
@@ -112,7 +122,8 @@ Alatta látszik a teljes átirat: bármelyik mondatra kattintva oda ugrik a vide
 
 A hosszú felvételeket a program kb. 10 perces darabokra vágja (csendes pontokon), így a
 Groq fájlméret-korlátja nem gond. A kulcs csak a gépeden, a beállítások fájlban van
-(`~/Library/Application Support/Hangatiro/beallitasok.json`, csak te olvashatod).
+(Macen `~/Library/Application Support/Hangatiro/beallitasok.json`, csak te olvashatod;
+Windowson `%APPDATA%\Hangatiro\beallitasok.json`).
 Groq módban a hang feltöltődik a Groq szervereire. Bizalmas felvételhez használd a helyi módot.
 Az aktuális árakat lásd: [groq.com/pricing](https://groq.com/pricing).
 
@@ -129,17 +140,27 @@ Az első használatkor a program letölti a választott modellt (egyszer, utána
 | Legpontosabb, tömörített | 1,1 GB | large-v3, a legjobb modell tömörítve; lassabb, 8 GB memóriás Machez |
 | Legpontosabb | 3,1 GB | large-v3 teljes méretben (mint a Groq „Legpontosabb” modellje); a leglassabb, 16 GB memória ajánlott |
 
-A modellek helye: `~/Library/Application Support/Hangatiro/modellek`. Ha helyet akarsz
+A modellek helye Macen `~/Library/Application Support/Hangatiro/modellek`, Windowson
+`%APPDATA%\Hangatiro\modellek` (a Fájlkezelő címsorába beírva megnyílik). Ha helyet akarsz
 felszabadítani, innen törölheted őket.
 
 ## Hogyan készül?
 
-Minden feltöltés után a GitHub Actions egy Apple Silicon Macen lefordítja a programot,
-egy próbafelvétellel ellenőrzi, hogy az átírás működik, és a kész appot közzéteszi a
-[Releases](https://github.com/pettiee/hangatiro/releases) oldalon
-(`.github/workflows/mac-forditas.yml`).
+Minden feltöltés után a GitHub Actions egy Apple Silicon Macen és egy Windows-gépen
+lefordítja a programot, egy-egy próbafelvétellel (a Mac, illetve a Windows beépített
+felolvasójával) ellenőrzi, hogy az átírás működik, és ha mindkettő sikerült, a kész
+Mac-es és Windows-os zipet közzéteszi a [Releases](https://github.com/pettiee/hangatiro/releases)
+oldalon (`.github/workflows/forditas.yml`).
 
-Saját gépen is lefordítható, ha telepítve van a Rust és a CMake:
+Saját Macen is lefordítható, ha telepítve van a Rust és a CMake:
 ```
 sh app-keszites.sh
 ```
+
+Windowson a Rust, a CMake, a Visual Studio C++ fordítója (Build Tools) és az LLVM kell, utána:
+```
+set GGML_NATIVE=OFF
+cargo build --release
+```
+(a `GGML_NATIVE=OFF` nélkül a program csak a fordítógép processzorán biztosan fut, másikon összeomolhat).
+A kész program: `target\release\hangatiro.exe`.
