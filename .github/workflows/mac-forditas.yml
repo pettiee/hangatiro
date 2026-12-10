@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-15   # Apple Silicon (M1-es) Mac
+    runs-on: macos-14   # Apple Silicon (M1-es) Mac
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
