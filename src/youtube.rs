@@ -39,8 +39,23 @@ fn ytdlp_utvonal() -> PathBuf {
     if let Some(p) = std::env::var_os("HANGATIRO_YTDLP") {
         return PathBuf::from(p); // teszteléshez
     }
-    let mappa = crate::modellek::mappa().parent().map(Path::to_path_buf).unwrap_or_default();
-    mappa.join("yt-dlp")
+    let nev = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    crate::modellek::program_mappa().join(nev)
+}
+
+/// A yt-dlp indítása. Windowson konzolablak nélkül (a Hangátíró ablakos program,
+/// különben minden letöltésnél felvillanna egy fekete ablak), és UTF-8 kimenettel,
+/// hogy az ékezetes címek és mappanevek épen jöjjenek át.
+fn ytdlp_parancs(ytdlp: &Path) -> Command {
+    let mut c = Command::new(ytdlp);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+        c.env("PYTHONUTF8", "1").env("PYTHONIOENCODING", "utf-8");
+    }
+    c
 }
 
 /// Letölti a yt-dlp-t, ha még nincs meg.
@@ -50,7 +65,13 @@ fn ytdlp_biztositas(allapot: &dyn Fn(&str)) -> Result<PathBuf, String> {
         return Ok(ut);
     }
     allapot("A YouTube-letöltő (yt-dlp) letöltése, csak első alkalommal…");
-    let fajlnev = if cfg!(target_os = "macos") { "yt-dlp_macos" } else { "yt-dlp_linux" };
+    let fajlnev = if cfg!(windows) {
+        "yt-dlp.exe"
+    } else if cfg!(target_os = "macos") {
+        "yt-dlp_macos"
+    } else {
+        "yt-dlp_linux"
+    };
     let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{fajlnev}");
     let valasz = ureq::get(&url)
         .call()
@@ -114,7 +135,7 @@ fn letoltes_egyszer(
     haladas: &dyn Fn(f32),
     leallitas: &Arc<AtomicBool>,
 ) -> Result<Letoltott, String> {
-    let mut gyerek = Command::new(ytdlp)
+    let mut gyerek = ytdlp_parancs(ytdlp)
         .args([
             "--no-playlist",
             "--newline",
@@ -208,7 +229,7 @@ pub fn hang_letoltes(
         Err(elso_hiba) => {
             // a YouTube gyakran változik: frissítjük a yt-dlp-t, és még egyszer megpróbáljuk
             allapot("A YouTube-letöltő frissítése…");
-            let frissult = Command::new(&ytdlp)
+            let frissult = ytdlp_parancs(&ytdlp)
                 .arg("-U")
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())

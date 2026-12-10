@@ -56,17 +56,37 @@ pub const ALAP_MODELL: usize = 2;
 
 const FORRAS: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
 
-/// A modellek mappája: ~/Library/Application Support/Hangatiro/modellek (Macen).
-pub fn mappa() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    let alap = if cfg!(target_os = "macos") {
-        home.join("Library").join("Application Support")
+/// A program saját mappája (beállítások, yt-dlp, modellek):
+/// * Macen: ~/Library/Application Support/Hangatiro
+/// * Windowson: %APPDATA%\\Hangatiro
+/// * máshol: ~/.local/share/Hangatiro
+pub fn program_mappa() -> PathBuf {
+    let alap = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| {
+            sajat_mappa().join("AppData").join("Roaming")
+        })
+    } else if cfg!(target_os = "macos") {
+        sajat_mappa().join("Library").join("Application Support")
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local").join("share"))
+            .unwrap_or_else(|| sajat_mappa().join(".local").join("share"))
     };
-    alap.join("Hangatiro").join("modellek")
+    alap.join("Hangatiro")
+}
+
+/// A felhasználó saját mappája (Macen HOME, Windowson USERPROFILE).
+pub fn sajat_mappa() -> PathBuf {
+    let valtozo = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(valtozo)
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ".".into())
+}
+
+/// A modellek mappája a program mappáján belül.
+pub fn mappa() -> PathBuf {
+    program_mappa().join("modellek")
 }
 
 pub fn utvonal(m: &Modell) -> PathBuf {

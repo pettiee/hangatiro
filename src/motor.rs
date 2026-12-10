@@ -176,6 +176,7 @@ pub fn atiras(
     elolrol: impl Fn(),
     leallitas: Arc<AtomicBool>,
 ) -> Result<(Vec<Szegmens>, bool), String> {
+    // grafikus gyorsítás egyelőre csak Macen (Metal); Windowson a processzoron fut
     let gpu_elerheto = cfg!(target_os = "macos");
     if gpu_elerheto {
         match egy_futas(modell, hang, nyelv, szotar, true, uj_szegmens.clone(), haladas.clone(), leallitas.clone()) {

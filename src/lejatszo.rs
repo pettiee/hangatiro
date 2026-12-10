@@ -44,8 +44,10 @@ fn szerver() -> Result<&'static Szerver, String> {
                 .map_err(|e| format!("Nem sikerült elindítani a lejátszót: {e}"))?;
             let port = figyelo.local_addr().map_err(|e| e.to_string())?.port();
             // véletlenszerű azonosító az útvonalban, hogy más helyi oldal ne találja ki
+            // (az operációs rendszer véletlenforrásából: Macen getentropy, Windowson ProcessPrng)
             let mut veletlen = [0u8; 12];
-            let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut veletlen));
+            getrandom::fill(&mut veletlen)
+                .map_err(|e| format!("Nem sikerült elindítani a lejátszót (véletlenszám: {e})"))?;
             let token: String = veletlen.iter().map(|b| format!("{b:02x}")).collect();
             let aktualis: Arc<Mutex<Option<Lejatszas>>> = Arc::new(Mutex::new(None));
             let (a2, t2) = (aktualis.clone(), token.clone());
@@ -72,12 +74,24 @@ pub fn megnyitas(cim: &str, media: Media, adat: Adatforras, kezdes: Option<f64>)
     if let Some(t) = kezdes {
         url.push_str(&format!("#t={:.1}", t.max(0.0)));
     }
-    let parancs = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    std::process::Command::new(parancs)
-        .arg(&url)
-        .spawn()
-        .map_err(|e| format!("Nem sikerült megnyitni a böngészőt: {e}"))?;
+    bongeszo_megnyitas(&url).map_err(|e| format!("Nem sikerült megnyitni a böngészőt: {e}"))?;
     Ok(())
+}
+
+/// Megnyitja a címet az alapértelmezett böngészőben.
+fn bongeszo_megnyitas(url: &str) -> std::io::Result<()> {
+    let mut parancs = if cfg!(windows) {
+        // a „start” a cmd belső parancsa, és a & jelet is értelmezné; ez közvetlenül
+        // az alapértelmezett böngészőnek adja át a címet, konzolablak nélkül
+        let mut p = std::process::Command::new("rundll32.exe");
+        p.arg("url.dll,FileProtocolHandler");
+        p
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    parancs.arg(url).spawn().map(|_| ())
 }
 
 /// A lejátszó oldal címe (teszteléshez).
