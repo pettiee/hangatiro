@@ -1,0 +1,61 @@
+name: Windows sebességmérés (ideiglenes)
+
+on:
+  push:
+    branches: [windows-gyorsitas]
+  workflow_dispatch:
+
+jobs:
+  meres:
+    strategy:
+      fail-fast: false
+      matrix:
+        fordito: [msvc, clang]
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      GGML_NATIVE: "OFF"
+      GGML_AVX2: "ON"
+      GGML_FMA: "ON"
+      GGML_F16C: "ON"
+      CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+      CMAKE_POLICY_DEFAULT_CMP0091: NEW
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: matrix.fordito == 'clang'
+      - name: clang-cl + Ninja beállítása
+        if: matrix.fordito == 'clang'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+          "CC=clang-cl" >> $env:GITHUB_ENV
+          "CXX=clang-cl" >> $env:GITHUB_ENV
+          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
+          clang-cl --version
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release
+      - name: Mérés
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List
+          Add-Type -AssemblyName System.Speech
+          $h = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+          $h.SetOutputToWaveFile("$PWD\proba.wav", $f)
+          $h.Speak("Good morning everyone, and welcome to the weekly meeting. Today we will talk about the new project, the budget for next year, and the plans for the summer holiday. First of all, I would like to thank the whole team for the excellent work in the last quarter. Our customers are happy, the sales numbers are growing, and the new office is almost ready. The weather forecast says it will be sunny all week, so we can have lunch on the terrace. Please send me your questions by Friday afternoon, and I will answer them in the next meeting. Thank you for your attention, and have a nice day.")
+          $h.Dispose()
+          curl.exe -sL -o turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+          curl.exe -sL -o small.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
+          curl.exe -sL -o base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+          function Meres($modell, $nyalab) {
+            if ($nyalab) { $env:HANGATIRO_NYALAB = "1" } else { Remove-Item Env:HANGATIRO_NYALAB -ErrorAction SilentlyContinue }
+            $p = Start-Process -FilePath target\release\hangatiro.exe -ArgumentList "--teszt $modell proba.wav en" -NoNewWindow -Wait -PassThru -RedirectStandardOutput ki.txt -RedirectStandardError hiba.txt
+            "=== ${{ matrix.fordito }} | $modell | nyaláb=$nyalab ==="
+            Get-Content hiba.txt, ki.txt -Encoding utf8 | Select-Object -First 4
+          }
+          Meres base.bin $false
+          Meres small.bin $false
+          Meres turbo.bin $false
+          Meres turbo.bin $true

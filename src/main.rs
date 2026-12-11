@@ -1770,6 +1770,7 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
                 Err(e) => return Some(hiba(e)),
             };
             eprintln!("Hang betöltve: {:.2} mp", hang.len() as f64 / motor::MINTAVETEL as f64);
+            let inditas = std::time::Instant::now();
             let eredmeny = if parancs == "--groq-teszt" {
                 groq::atiras(&kulcs, &args[2], &hang, nyelv, &szotar, Arc::new(|_| {}), Arc::new(|_| {}), leall).map(|sz| (sz, "a Groqnál"))
             } else {
@@ -1778,7 +1779,7 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
             };
             Some(match eredmeny {
                 Ok((sz, hol)) if !sz.is_empty() => {
-                    eprintln!("Átírva {hol}.");
+                    eprintln!("Átírva {hol}, {:.1} mp alatt.", inditas.elapsed().as_secs_f64());
                     print!("{}", motor::idobelyeges_szoveg(&sz));
                     0
                 }
