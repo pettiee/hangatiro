@@ -319,6 +319,62 @@ fn egy_futas(
     Ok(ki)
 }
 
+/// Betöltve maradó felismerő rövid darabokhoz (diktálás): a modellt csak egyszer tölti be.
+pub struct Felismero {
+    ctx: WhisperContext,
+    pub gpu: bool,
+}
+
+impl Felismero {
+    /// Betölti a modellt, ha lehet a grafikus egységre, különben a processzorra.
+    pub fn uj(modell: &Path) -> Result<Felismero, String> {
+        let betolt = |gpu: bool| {
+            let mut cparam = WhisperContextParameters::default();
+            cparam.use_gpu(gpu);
+            #[cfg(windows)]
+            if gpu && let Some((sorszam, _)) = crate::vulkan::videokartya() {
+                cparam.gpu_device(sorszam);
+            }
+            WhisperContext::new_with_params(modell, cparam).map_err(|e| format!("Nem sikerült betölteni a modellt: {e}"))
+        };
+        if grafikus_gyorsitas().is_some()
+            && let Ok(ctx) = betolt(true)
+        {
+            return Ok(Felismero { ctx, gpu: true });
+        }
+        Ok(Felismero { ctx: betolt(false)?, gpu: false })
+    }
+
+    /// Egy rövid (legfeljebb fél perces) darab átírása egyetlen szöveggé.
+    pub fn atir(&self, hang: &[f32], nyelv: &str, szotar: &str) -> Result<String, String> {
+        let mut allapot = self.ctx.create_state().map_err(|e| format!("Nem sikerült elindítani a felismerést: {e}"))?;
+        let mut p = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
+        let szalak = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8) as i32;
+        p.set_n_threads(szalak);
+        p.set_language(Some(nyelv));
+        if !szotar.is_empty() {
+            p.set_initial_prompt(szotar);
+        }
+        p.set_translate(false);
+        p.set_no_context(true);
+        p.set_single_segment(true);
+        p.set_suppress_blank(true);
+        p.set_suppress_nst(true);
+        p.set_print_progress(false);
+        p.set_print_realtime(false);
+        p.set_print_special(false);
+        p.set_print_timestamps(false);
+        allapot.full(p, hang).map_err(|e| format!("Hiba az átírás közben: {e}"))?;
+        let mut ki = String::new();
+        for szeg in allapot.as_iter() {
+            if let Ok(t) = szeg.to_str_lossy() {
+                ki.push_str(&t);
+            }
+        }
+        Ok(ki.trim().to_string())
+    }
+}
+
 /// A modellfájl nevéből a DTW-szóidőzítés beállítása (ismeretlen modellnél nincs).
 fn dtw_elobeallitas(modell: &Path) -> Option<whisper_rs::DtwModelPreset> {
     use whisper_rs::DtwModelPreset as D;

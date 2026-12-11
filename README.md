@@ -101,6 +101,23 @@ jelenik meg a feliratban, mint az eredeti.
   után is működik**, ha a kulcs meg van adva (Feldolgozás → Groq, a kulcs beírása után
   visszaválthatsz helyire). A szöveg ilyenkor feltöltődik a Groqhoz.
 
+### Folyamatos diktálás bármelyik programba
+
+A **🎙 Diktálás** gombbal vagy a gyorsbillentyűvel (Windowson **Ctrl + Alt + D**, Macen
+**⌃⌥D**, vagyis Control + Option + D) bekapcsolod, és onnantól csak beszélsz: minden rövid
+szünet után a program beírja az elhangzott mondatot oda, ahol a kurzor áll (Word, e-mail,
+chat, bármi). Ugyanazzal a gyorsbillentyűvel kapcsolod ki; be- és kikapcsoláskor rövid
+hangjelzést ad.
+
+- A fenti beállításokkal ír át: a gépen (a modell betöltve marad, így mondatonként gyors)
+  vagy a Groqnál, a megadott nyelven és szótárral.
+- A csendet, köhintést, kattanást nem írja be, és a Whisper csendben „kitalált” mondatait
+  (pl. „Köszönöm a figyelmet”) is kiszűri.
+- Macen első alkalommal engedélyezni kell a mikrofont és a **Kisegítő lehetőségeket**
+  (Rendszerbeállítások → Adatvédelem és biztonság), mert a program ezzel írja be a szöveget.
+  Egy-egy új változat letöltése után ezt újra kérheti.
+- Rendszergazdaként futó programokba (pl. emelt szintű parancssor) Windowson nem tud írni.
+
 ### Lejátszás felirattal
 
 Az átírás után (vagy akár közben) a **▶ Lejátszás felirattal** gomb megnyitja a videót a

@@ -52,6 +52,17 @@ jobs:
           grep -qi "weather" atirat2.txt || { echo "HIBA: a szótáras átírás hibás"; exit 1; }
           echo "A szótáras átírás is sikerült."
 
+      - name: Diktálás-próba (két mondat szünettel)
+        shell: bash -euo pipefail {0}
+        run: |
+          plutil -extract NSMicrophoneUsageDescription raw "Hangátíró.app/Contents/Info.plist"
+          say -o dikt.wav --data-format=LEI16@22050 "Hello, this is the first sentence. [[slnc 1500]] The weather is nice today."
+          "Hangátíró.app/Contents/MacOS/hangatiro" --diktalas-teszt tiny.bin dikt.wav en > dikt.txt
+          echo "--- mondatok ---"; cat dikt.txt
+          [ "$(grep -c . dikt.txt)" -eq 2 ] || { echo "HIBA: két mondatot kellett volna találni"; exit 1; }
+          sed -n 2p dikt.txt | grep -qi "weather" || { echo "HIBA: a második mondat hibás"; exit 1; }
+          echo "A diktálás-próba sikerült."
+
       - name: A helyi modellek letöltési címeinek ellenőrzése
         shell: bash -euo pipefail {0}
         run: |
@@ -184,6 +195,31 @@ jobs:
           Atiras '--teszt tiny.bin proba.wav en "Pettiee, Smart Day"' atirat2.txt
           if ((Get-Content atirat2.txt -Raw -Encoding utf8) -notmatch "weather") { throw "HIBA: a szótáras átírás hibás" }
           "A szótáras átírás is sikerült."
+
+      - name: Diktálás-próba (két mondat szünettel)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.Speech
+          $hang = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $formatum = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(22050, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
+          $hang.SetOutputToWaveFile("$PWD\dikt.wav", $formatum)
+          $pb = New-Object System.Speech.Synthesis.PromptBuilder
+          $pb.AppendText("Hello, this is the first sentence.")
+          $pb.AppendBreak([TimeSpan]::FromMilliseconds(1500))
+          $pb.AppendText("The weather is nice today.")
+          $hang.Speak($pb)
+          $hang.Dispose()
+          $p = Start-Process -FilePath target\release\hangatiro.exe -ArgumentList '--diktalas-teszt tiny.bin dikt.wav en' `
+            -NoNewWindow -Wait -PassThru -RedirectStandardOutput dikt.txt -RedirectStandardError dikt.hiba
+          Get-Content dikt.hiba -Encoding utf8
+          "--- mondatok ---"
+          $sorok = @(Get-Content dikt.txt -Encoding utf8 | Where-Object { $_.Trim() })
+          $sorok
+          if ($p.ExitCode -ne 0) { throw "HIBA: a program $($p.ExitCode) kóddal állt le" }
+          if ($sorok.Count -ne 2) { throw "HIBA: két mondatot kellett volna találni" }
+          if ($sorok[1] -notmatch "weather") { throw "HIBA: a második mondat hibás" }
+          "A diktálás-próba sikerült."
 
       - name: YouTube-próba (tájékoztató jellegű)
         # a YouTube gyakran letiltja a szerverközpontok gépeit, ezért ez a lépés nem állítja meg a kiadást

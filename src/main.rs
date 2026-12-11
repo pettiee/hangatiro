@@ -12,6 +12,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod beallitasok;
+mod diktalas;
 mod elemzes;
 mod forditas;
 mod groq;
@@ -206,10 +207,15 @@ struct Alkalmazas {
     kozos: Arc<Mutex<Kozos>>,
     leallitas: Arc<AtomicBool>,
     uzenet: Option<String>,
+    /// folyamatos diktálás (gyorsbillentyűvel)
+    diktalas: Arc<diktalas::Diktalas>,
+    /// a gyorsbillentyű (életben kell tartani), vagy a hiba, ha nem sikerült beállítani
+    _gyorsbillentyu: Option<global_hotkey::GlobalHotKeyManager>,
+    gyorsbillentyu_hiba: Option<String>,
 }
 
 impl Alkalmazas {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context) -> Self {
         let mut b = beallitasok::betoltes();
         b.helyi_modell = b.helyi_modell.min(modellek::MODELLEK.len() - 1);
         b.groq_modell = b.groq_modell.min(groq::MODELLEK.len() - 1);
@@ -240,7 +246,18 @@ impl Alkalmazas {
             })),
             leallitas: Arc::new(AtomicBool::new(false)),
             uzenet: None,
+            diktalas: {
+                let c = ctx.clone();
+                Arc::new(diktalas::Diktalas::uj(Arc::new(move || c.request_repaint())))
+            },
+            _gyorsbillentyu: None,
+            gyorsbillentyu_hiba: None,
         };
+        let mut app = app;
+        match gyorsbillentyu_beallitas(app.diktalas.clone(), ctx.clone()) {
+            Ok(m) => app._gyorsbillentyu = Some(m),
+            Err(e) => app.gyorsbillentyu_hiba = Some(e),
+        }
         #[cfg(debug_assertions)]
         demo_adatok(&app);
         app
@@ -903,6 +920,70 @@ fn ido_gomb(ui: &mut egui::Ui, mp: Option<f64>) -> Option<f64> {
 
 impl Alkalmazas {
     /// A feldolgozás, a modell és a nyelv választói, a szótár, és a módtól függő sor alattuk.
+    /// A diktálás beállításai a főablakéból (minden képkockán frissül, így mindig a
+    /// legutóbbi beállítással indul).
+    fn diktalas_beallitas(&self) -> diktalas::Beallitas {
+        let mod_ = if self.b.groq {
+            diktalas::Mod::Groq {
+                kulcs: self.b.groq_kulcs.trim().to_string(),
+                modell: groq::MODELLEK[self.b.groq_modell].azonosito.to_string(),
+            }
+        } else {
+            let m = &modellek::MODELLEK[self.b.helyi_modell];
+            diktalas::Mod::Helyi { modell: modellek::utvonal(m), nev: m.nev.to_string() }
+        };
+        diktalas::Beallitas {
+            mod_,
+            nyelv: NYELVEK[self.b.nyelv].1.to_string(),
+            szotar: motor::szotar_prompt(&self.b.szotar),
+        }
+    }
+
+    /// Diktálás: be/ki gomb, állapot, az utoljára beírt mondat.
+    fn diktalas_sor(&mut self, ui: &mut egui::Ui) {
+        {
+            let uj = self.diktalas_beallitas();
+            let mut b = self.diktalas.beallitas.lock().unwrap();
+            if b.as_ref() != Some(&uj) {
+                *b = Some(uj);
+            }
+        }
+        let allapot = self.diktalas.allapot.lock().unwrap().clone();
+        let be = self.diktalas.bekapcsolva();
+        ui.horizontal(|ui| {
+            let gomb = if be { RichText::new("⏹ Diktálás leállítása").color(PIROS) } else { RichText::new("🎙 Diktálás") };
+            if ui
+                .button(gomb)
+                .on_hover_text(format!(
+                    "Folyamatos diktálás bármelyik programba: bekapcsolva minden rövid szünet után beírja az elhangzott \
+mondatot oda, ahol a kurzor áll. Gyorsbillentyű: {} (be és ki). A fenti beállításokkal (gépen vagy Groqgal, a megadott nyelven) ír át.",
+                    diktalas::GYORSBILLENTYU
+                ))
+                .clicked()
+            {
+                self.diktalas.valtas();
+            }
+            let (szoveg, szin) = match (&allapot, be) {
+                (diktalas::Allapot::Hiba(h), false) => (h.clone(), Some(PIROS)),
+                (diktalas::Allapot::Betoltes, _) => ("A modell betöltése…".into(), None),
+                (diktalas::Allapot::Atir, true) => ("Átírás…".into(), Some(ZOLD)),
+                (_, true) => ("Hallgatlak… (beszélj, a szünetek után beírom)".into(), Some(ZOLD)),
+                _ => (format!("Gyorsbillentyű: {}", diktalas::GYORSBILLENTYU), None),
+            };
+            match szin {
+                Some(c) => ui.colored_label(c, szoveg),
+                None => ui.label(RichText::new(szoveg).weak()),
+            };
+        });
+        if let Some(h) = &self.gyorsbillentyu_hiba {
+            ui.label(RichText::new(h).weak().size(12.5));
+        }
+        let utolso = self.diktalas.utolso.lock().unwrap().clone();
+        if be && !utolso.is_empty() {
+            ui.label(RichText::new(format!("Utoljára beírva: {utolso}")).weak().size(12.5));
+        }
+    }
+
     fn beallitas_sor(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, dolgozik: bool) {
         ui.add_enabled_ui(!dolgozik, |ui| {
             ui.horizontal(|ui| {
@@ -1527,6 +1608,8 @@ impl eframe::App for Alkalmazas {
                 ui.heading(RichText::new("Hangátíró").size(26.0).strong());
                 ui.add_space(8.0);
                 self.beallitas_sor(ui, &ctx, dolgozik);
+                ui.add_space(6.0);
+                self.diktalas_sor(ui);
                 ui.add_space(10.0);
 
                 self.rahuzas_vagy_haladas(ui, &ctx, &munka, folotte, !szegmensek.is_empty() || koteg.is_some(), &forras, hossz_ms, kezdes, koteg_pozicio, forditas_nyelve);
@@ -1782,6 +1865,38 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
             }
             Some(if e.is_ok() { 0 } else { hiba(e.unwrap_err()) })
         }
+        // a diktálás lánca egy hangfájlon (mikrofon és beírás nélkül): mondatonként egy sor
+        "--diktalas-teszt" if args.len() >= 4 => {
+            let nyelv = args.get(4).cloned().unwrap_or_else(|| "auto".into());
+            let hang = match motor::hang_betoltes(Path::new(&args[3])) {
+                Ok(h) => h,
+                Err(e) => return Some(hiba(e)),
+            };
+            let f = match motor::Felismero::uj(Path::new(&args[2])) {
+                Ok(f) => f,
+                Err(e) => return Some(hiba(e)),
+            };
+            eprintln!("Felismerő: {}", if f.gpu { "grafikus egységen" } else { "processzoron" });
+            let mut figyelo = diktalas::Szunetfigyelo::uj(motor::MINTAVETEL);
+            let mut darabok = Vec::new();
+            for d in hang.chunks(motor::MINTAVETEL as usize / 50) {
+                darabok.extend(figyelo.betesz(d));
+            }
+            darabok.extend(figyelo.lezar());
+            for d in darabok {
+                let t0 = std::time::Instant::now();
+                let mp = d.len() as f32 / motor::MINTAVETEL as f32;
+                match f.atir(&d, &nyelv, "") {
+                    Ok(t) => {
+                        let ki = diktalas::tisztitas(&t, mp);
+                        eprintln!("({mp:.1} mp hang, {:.2} mp alatt)", t0.elapsed().as_secs_f32());
+                        println!("{}", ki.unwrap_or_else(|| "[kiszűrve]".into()));
+                    }
+                    Err(e) => return Some(hiba(e)),
+                }
+            }
+            Some(0)
+        }
         "--teszt" | "--groq-teszt" if args.len() >= 4 => {
             let nyelv: &'static str = Box::leak(args.get(4).cloned().unwrap_or_else(|| "auto".into()).into_boxed_str());
             let szotar = motor::szotar_prompt(args.get(5).map(String::as_str).unwrap_or(""));
@@ -1823,6 +1938,32 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
         }
         _ => None,
     }
+}
+
+/// A diktálás gyorsbillentyűje (Windowson Ctrl+Alt+D, Macen Control+Option+D).
+/// A rendszer bármelyik programból ide jelzi, ha lenyomták.
+fn gyorsbillentyu_beallitas(
+    diktalas: Arc<diktalas::Diktalas>,
+    ctx: egui::Context,
+) -> Result<global_hotkey::GlobalHotKeyManager, String> {
+    use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+    let hiba = |e: String| {
+        format!("A {} gyorsbillentyűt nem sikerült beállítani ({e}); a diktálás a gombbal indítható.", diktalas::GYORSBILLENTYU)
+    };
+    let m = GlobalHotKeyManager::new().map_err(|e| hiba(e.to_string()))?;
+    let gyorsbill = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyD);
+    m.register(gyorsbill).map_err(|e| hiba(e.to_string()))?;
+    let id = gyorsbill.id();
+    std::thread::spawn(move || {
+        while let Ok(e) = GlobalHotKeyEvent::receiver().recv() {
+            if e.id == id && e.state == HotKeyState::Pressed {
+                diktalas.valtas();
+                ctx.request_repaint();
+            }
+        }
+    });
+    Ok(m)
 }
 
 /// Megmutatja a fájlt a Finderben (Mac) vagy a Fájlkezelőben (Windows), kijelölve.
@@ -1876,7 +2017,7 @@ fn main() -> eframe::Result {
         opciok,
         Box::new(|_cc| {
             #[allow(unused_mut)]
-            let mut app = Alkalmazas::new();
+            let mut app = Alkalmazas::new(&_cc.egui_ctx);
             #[cfg(debug_assertions)]
             if let Ok(f) = std::env::var("HANGATIRO_DEMO_FUL") {
                 app.ful = match f.as_str() {

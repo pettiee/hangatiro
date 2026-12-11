@@ -50,6 +50,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>A Hangátíró a diktáláshoz hallgatja a mikrofont; a hang a beállításod szerint a gépen vagy a Groqnál íródik át.</string>
 </dict>
 </plist>
 PLIST
