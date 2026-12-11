@@ -26,6 +26,8 @@ pub struct Beallitasok {
     /// több fájl átírásakor automatikus mentés a fájlok mellé
     pub koteg_txt: bool,
     pub koteg_srt: bool,
+    /// diktáláskor a szöveget az aktív programba is beírjuk (különben csak az ablakban jelenik meg)
+    pub dikt_beiras: bool,
 }
 
 impl Default for Beallitasok {
@@ -42,6 +44,7 @@ impl Default for Beallitasok {
             tordeles: true,
             koteg_txt: true,
             koteg_srt: true,
+            dikt_beiras: true,
         }
     }
 }

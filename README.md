@@ -104,11 +104,17 @@ jelenik meg a feliratban, mint az eredeti.
 ### Folyamatos diktálás bármelyik programba
 
 A **🎙 Diktálás** gombbal vagy a gyorsbillentyűvel (Windowson **Ctrl + Alt + D**, Macen
-**⌃⌥D**, vagyis Control + Option + D) bekapcsolod, és onnantól csak beszélsz: minden rövid
-szünet után a program beírja az elhangzott mondatot oda, ahol a kurzor áll (Word, e-mail,
-chat, bármi). Ugyanazzal a gyorsbillentyűvel kapcsolod ki; be- és kikapcsoláskor rövid
+**⌃⌥D**, vagyis Control + Option + D) bekapcsolod, és onnantól csak beszélsz: a program
+**beszéd közben, szünet nélkül is** folyamatosan beírja a szöveget oda, ahol a kurzor áll
+(Word, e-mail, chat, bármi). Ugyanazzal a gyorsbillentyűvel kapcsolod ki; be- és kikapcsoláskor rövid
 hangjelzést ad.
 
+- A teljes diktált szöveg a főablakban is látszik (a még bizonytalan vége szürkén), onnan
+  **📋 másolható** és **💾 menthető** txt-be. A „Beírás a programba” kikapcsolásával csak az
+  ablakban jelenik meg, sehova nem ír be.
+- Működés: a program kb. másodpercenként újra átírja az eddig elhangzott részt, és amit két
+  egymás utáni átírás ugyanúgy hozott, azt véglegesnek veszi és beírja; a szünetnél (hosszú
+  mondatnál egy levegővételnél) lezárja az adagot.
 - A fenti beállításokkal ír át: a gépen (a modell betöltve marad, így mondatonként gyors)
   vagy a Groqnál, a megadott nyelven és szótárral.
 - A csendet, köhintést, kattanást nem írja be, és a Whisper csendben „kitalált” mondatait
