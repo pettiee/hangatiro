@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fordito: [msvc, clang]
+        fordito: [clang]
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -65,5 +65,6 @@ jobs:
             "=== ${{ matrix.fordito }} | $modell | nyaláb=$nyalab ==="
             Get-Content hiba.txt, ki.txt -Encoding utf8 | Select-Object -First 5
           }
-          Meres base.bin $false
           Meres small.bin $false
+          Meres turbo.bin $false
+          Meres turbo.bin $true

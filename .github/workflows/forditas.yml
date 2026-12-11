@@ -86,6 +86,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A whisper.cpp-t a Visual Studióval érkező clang-cl fordítja: az MSVC-vel
+      # fordított változat a processzoron 10–18-szor lassabb volt (mérve).
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: clang-cl és Ninja beállítása
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $cl = "$vs\VC\Tools\Llvm\x64\bin\clang-cl.exe"
+          if (-not (Test-Path $cl)) { throw "nincs clang-cl a Visual Studióban: $cl" }
+          & $cl --version
+          "CC=$cl" >> $env:GITHUB_ENV
+          "CXX=$cl" >> $env:GITHUB_ENV
+          "CXXFLAGS=/EHsc" >> $env:GITHUB_ENV
+          "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
+
       - name: Rust frissítése
         run: rustup update stable && rustup default stable
 
@@ -126,7 +143,10 @@ jobs:
             Get-Content $kimenet -Encoding utf8
             if ($p.ExitCode -ne 0) { throw "HIBA: a program $($p.ExitCode) kóddal állt le" }
           }
-          Atiras '--teszt tiny.bin proba.wav en' atirat.txt
+          $ido = Measure-Command { Atiras '--teszt tiny.bin proba.wav en' atirat.txt | Out-Host }
+          "Átírási idő: {0:N1} mp" -f $ido.TotalSeconds
+          # a lassú (gyorsítás nélküli) fordítást is észrevesszük: ez a rövid próba pár másodperc
+          if ($ido.TotalSeconds -gt 30) { throw "HIBA: túl lassú az átírás ($($ido.TotalSeconds) mp)" }
           $szoveg = Get-Content atirat.txt -Raw -Encoding utf8
           # a lépés csak akkor sikeres, ha a szövegben tényleg benne vannak a kimondott szavak
           if ($szoveg -notmatch "test") { throw "HIBA: hiányzik a 'test' szó" }
