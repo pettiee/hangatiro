@@ -300,6 +300,9 @@ pub struct Folyamatos {
     kesz: Vec<String>,
     /// az eddigi szöveg vége (az átírás környezetének)
     eddigi: String,
+    /// az adag kezdete előtti szöveg: ez az átírás környezete (az adag saját, már beírt szavai nem lehetnek benne,
+    /// különben a Whisper nem ismétli meg őket, és a két átírás nem vethető össze)
+    kontextus: String,
 }
 
 impl Folyamatos {
@@ -323,6 +326,7 @@ impl Folyamatos {
             vegleges: 0,
             kesz: Vec::new(),
             eddigi: String::new(),
+            kontextus: String::new(),
         }
     }
 
@@ -397,6 +401,7 @@ impl Folyamatos {
                 self.elozo.clear();
                 self.vegleges = 0;
                 self.kesz.clear();
+                self.kontextus = self.eddigi.clone();
             }
             return false;
         }
@@ -432,7 +437,7 @@ impl Folyamatos {
         ki: &mut Vec<Esemeny>,
     ) -> Result<(), String> {
         self.uj_minta = 0;
-        let szoveg = atir(&self.puffer, &self.eddigi)?;
+        let szoveg = atir(&self.puffer, &self.kontextus)?;
         let szavak: Vec<&str> = szoveg.split_whitespace().collect();
         let norm: Vec<String> = szavak.iter().map(|w| normalizalt(w)).collect();
         let egyezo = norm.iter().zip(&self.elozo).take_while(|(a, b)| a == b && !a.is_empty()).count();
@@ -467,7 +472,7 @@ impl Folyamatos {
         if beszed_ms < MIN_BESZED_MS || puffer.is_empty() {
             return Ok(());
         }
-        let szoveg = atir(&puffer, &self.eddigi)?;
+        let szoveg = atir(&puffer, &self.kontextus)?;
         let szavak: Vec<&str> = szoveg.split_whitespace().collect();
         let norm: Vec<String> = szavak.iter().map(|w| normalizalt(w)).collect();
         // hol folytatódik a lezáró átírás a már beírt szavak után? (a két átírás kissé eltérhet)
