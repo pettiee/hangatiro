@@ -296,6 +296,8 @@ pub struct Folyamatos {
     /// az utolsó átírás szavai (normalizálva) és az adagból már véglegesített szavak száma
     elozo: Vec<String>,
     vegleges: usize,
+    /// az adagból már véglegesített szavak (normalizálva)
+    kesz: Vec<String>,
     /// az eddigi szöveg vége (az átírás környezetének)
     eddigi: String,
 }
@@ -319,6 +321,7 @@ impl Folyamatos {
             uj_minta: 0,
             elozo: Vec::new(),
             vegleges: 0,
+            kesz: Vec::new(),
             eddigi: String::new(),
         }
     }
@@ -393,6 +396,7 @@ impl Folyamatos {
                 self.uj_minta = self.puffer.len();
                 self.elozo.clear();
                 self.vegleges = 0;
+                self.kesz.clear();
             }
             return false;
         }
@@ -434,6 +438,7 @@ impl Folyamatos {
         let egyezo = norm.iter().zip(&self.elozo).take_while(|(a, b)| a == b && !a.is_empty()).count();
         if egyezo > self.vegleges {
             let uj = szavak[self.vegleges..egyezo].join(" ");
+            self.kesz.extend(norm[self.vegleges..egyezo].iter().cloned());
             self.vegleges = egyezo;
             self.veglegesites(&uj, ki);
         }
@@ -452,7 +457,7 @@ impl Folyamatos {
         let puffer = std::mem::take(&mut self.puffer);
         let beszed_ms = self.beszed_keretek * KERET_MS;
         let hossz_mp = puffer.len() as f32 / self.rata as f32;
-        let eddig_veglegesitve = self.vegleges;
+        let kesz = std::mem::take(&mut self.kesz);
         self.beszed_keretek = 0;
         self.csend_keretek = 0;
         self.uj_minta = 0;
@@ -464,10 +469,21 @@ impl Folyamatos {
         }
         let szoveg = atir(&puffer, &self.eddigi)?;
         let szavak: Vec<&str> = szoveg.split_whitespace().collect();
-        if szavak.len() > eddig_veglegesitve {
-            let uj = szavak[eddig_veglegesitve..].join(" ");
+        let norm: Vec<String> = szavak.iter().map(|w| normalizalt(w)).collect();
+        // hol folytatódik a lezáró átírás a már beírt szavak után? (a két átírás kissé eltérhet)
+        let kezdet = if kesz.is_empty() {
+            0
+        } else if norm.len() >= kesz.len() && norm[..kesz.len()] == kesz[..] {
+            kesz.len()
+        } else if let Some(h) = norm.iter().rposition(|w| Some(w) == kesz.last()) {
+            h + 1
+        } else {
+            kesz.len().min(norm.len())
+        };
+        if szavak.len() > kezdet {
+            let uj = szavak[kezdet..].join(" ");
             // a csendben „kitalált” mondatokat csak akkor szűrjük, ha semmit sem írtunk már be az adagból
-            let t = if eddig_veglegesitve == 0 { tisztitas(&uj, hossz_mp) } else { tisztitas(&uj, 99.0) };
+            let t = if kesz.is_empty() { tisztitas(&uj, hossz_mp) } else { tisztitas(&uj, 99.0) };
             if let Some(t) = t {
                 self.veglegesites(&t, ki);
             }

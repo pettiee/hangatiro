@@ -1914,7 +1914,13 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
             };
             eprintln!("Felismerő: {}", if f.gpu { "grafikus egységen" } else { "processzoron" });
             let mut folyamat = diktalas::Folyamatos::uj(motor::MINTAVETEL, diktalas::Beallitasok::helyi(f.gpu));
-            let mut atir = |mintak: &[f32], elozo: &str| f.atir(mintak, &nyelv, elozo);
+            let mut atir = |mintak: &[f32], elozo: &str| {
+                let r = f.atir(mintak, &nyelv, elozo);
+                if let Ok(t) = &r {
+                    eprintln!("[átírás {:.1} mp hangból: {t}]", mintak.len() as f32 / motor::MINTAVETEL as f32);
+                }
+                r
+            };
             // a hangot úgy adagoljuk, mintha a mikrofon adná (valós időben nem várunk)
             let mut esemenyek = Vec::new();
             let kiir = |mp: f32, e: diktalas::Esemeny| {
