@@ -211,15 +211,9 @@ fn egy_futas(
         .create_state()
         .map_err(|e| format!("Nem sikerült elindítani a felismerést: {e}"))?;
 
-    // A grafikus egységen a pontosabb nyalábkeresés (5 jelölt) is gyors. A processzoron
-    // ez sokszorosára lassítaná a szövegalkotást, ezért ott a mohó keresés fut (a
-    // whisper.cpp és az OpenAI is ezt használja alapból); a pontosság alig romlik.
-    // (HANGATIRO_NYALAB=1: processzoron is nyalábkeresés, összehasonlító méréshez.)
-    let nyalab = gpu || std::env::var_os("HANGATIRO_NYALAB").is_some();
-    let mut p = FullParams::new(if nyalab {
-        SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 }
-    } else {
-        SamplingStrategy::Greedy { best_of: 1 }
+    let mut p = FullParams::new(SamplingStrategy::BeamSearch {
+        beam_size: 5,
+        patience: -1.0,
     });
     let szalak = std::thread::available_parallelism()
         .map(|n| n.get())
