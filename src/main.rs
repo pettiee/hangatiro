@@ -1129,9 +1129,18 @@ impl Alkalmazas {
                             let nev = forras.as_ref().map(Forras::nev).unwrap_or_default();
                             let mit = if self.b.groq { "Feltöltés és átírás a Groqnál" } else { "Átírás" };
                             ui.label(format!("{mit}: {nev} ({})", motor::rovid_ido(hossz_ms)));
-                            ui.add(egui::ProgressBar::new(*szazalek as f32 / 100.0).show_percentage().animate(true));
+                            let sav = egui::ProgressBar::new(*szazalek as f32 / 100.0).animate(true);
+                            // az elején a whisper az első fél percet dolgozza fel, addig 0%-on állna
+                            ui.add(if *szazalek == 0 { sav.text("Az első rész feldolgozása…") } else { sav.show_percentage() });
                             if let Some(t) = kezdes {
-                                ui.label(RichText::new(format!("Eltelt idő: {}", motor::rovid_ido(t.elapsed().as_millis() as i64))).weak());
+                                let eltelt = t.elapsed().as_millis() as i64;
+                                let mut sor = format!("Eltelt idő: {}", motor::rovid_ido(eltelt));
+                                // hátralévő idő becslése, ha már van mihez mérni
+                                if (5..100).contains(szazalek) && eltelt > 3000 {
+                                    let hatra = eltelt * (100 - *szazalek as i64) / *szazalek as i64;
+                                    sor += &format!(" · kb. {} van hátra", motor::rovid_ido(hatra));
+                                }
+                                ui.label(RichText::new(sor).weak());
                                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
                             }
                             leallito(ui, &self.leallitas);
@@ -1596,7 +1605,7 @@ fn demo_adatok(app: &Alkalmazas) {
         "Ennyi volt, köszönöm.",
     ];
     for (i, s) in t.iter().enumerate() {
-        k.szegmensek.push(Szegmens { kezdet_ms: i as i64 * 19_000, veg_ms: i as i64 * 19_000 + 15_000, szoveg: s.to_string() });
+        k.szegmensek.push(Szegmens { szavak: Vec::new(), kezdet_ms: i as i64 * 19_000, veg_ms: i as i64 * 19_000 + 15_000, szoveg: s.to_string() });
     }
     if std::env::var_os("HANGATIRO_DEMO_FORDITAS").is_some() {
         let en = [
@@ -1606,7 +1615,7 @@ fn demo_adatok(app: &Alkalmazas) {
             "The report is due Friday, about two hours of work.",
             "That's all, thank you.",
         ];
-        let f = k.szegmensek.iter().zip(en).map(|(s, e)| Szegmens { szoveg: e.to_string(), ..s.clone() }).collect();
+        let f = k.szegmensek.iter().zip(en).map(|(s, e)| Szegmens { szavak: Vec::new(), szoveg: e.to_string(), ..s.clone() }).collect();
         k.forditas = Some((0, f));
         k.nezet = Nezet::Mindketto;
     }
@@ -1657,7 +1666,7 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
         args[tol..]
             .iter()
             .enumerate()
-            .map(|(i, t)| Szegmens { kezdet_ms: i as i64 * 3000, veg_ms: i as i64 * 3000 + 2500, szoveg: t.clone() })
+            .map(|(i, t)| Szegmens { szavak: Vec::new(), kezdet_ms: i as i64 * 3000, veg_ms: i as i64 * 3000 + 2500, szoveg: t.clone() })
             .collect()
     };
     let hiba = |e: String| {
@@ -1679,10 +1688,19 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
         #[cfg(debug_assertions)]
         "--lejatszo-demo" if args.len() >= 3 => {
             let szeg: Vec<Szegmens> = (0..12)
-                .map(|i| Szegmens {
-                    kezdet_ms: i * 2500,
-                    veg_ms: i * 2500 + 2300,
-                    szoveg: format!("Ez a(z) {}. próbamondat, ami a videón feliratként jelenik meg.", i + 1),
+                .map(|i| {
+                    let szoveg = format!("Ez a(z) {}. próbamondat, ami a videón feliratként jelenik meg.", i + 1);
+                    let n = szoveg.split(' ').count() as i64;
+                    let szavak = szoveg
+                        .split(' ')
+                        .enumerate()
+                        .map(|(k, w)| motor::Szo {
+                            kezdet_ms: i * 2500 + k as i64 * 2300 / n,
+                            veg_ms: i * 2500 + (k as i64 + 1) * 2300 / n,
+                            szoveg: w.to_string(),
+                        })
+                        .collect();
+                    Szegmens { kezdet_ms: i * 2500, veg_ms: i * 2500 + 2300, szoveg, szavak }
                 })
                 .collect();
             let media = if let Some(id) = args[2].strip_prefix("yt:") {
@@ -1789,6 +1807,10 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
             Some(match eredmeny {
                 Ok((sz, hol)) if !sz.is_empty() => {
                     eprintln!("Átírva {hol}, {:.1} mp alatt.", inditas.elapsed().as_secs_f64());
+                    // szavankénti idők (a próbán ellenőrizzük, hogy megvannak)
+                    let szavak: Vec<String> =
+                        sz.iter().flat_map(|s| &s.szavak).map(|w| format!("{}@{:.2}", w.szoveg, w.kezdet_ms as f64 / 1000.0)).collect();
+                    eprintln!("Szavak: {}", szavak.join(" "));
                     print!("{}", motor::idobelyeges_szoveg(&sz));
                     0
                 }

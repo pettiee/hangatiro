@@ -119,7 +119,7 @@ pub fn forditas(
         for (j, x) in kesz.into_iter().enumerate() {
             let eredeti = &szeg[eleje + j];
             // ha a modell egy szegmenst mégsem adott vissza, az eredeti marad
-            let s = Szegmens { szoveg: x.unwrap_or_else(|| eredeti.szoveg.clone()), ..eredeti.clone() };
+            let s = Szegmens { szavak: Vec::new(), szoveg: x.unwrap_or_else(|| eredeti.szoveg.clone()), ..eredeti.clone() };
             uj_szegmens(s.clone());
             ki.push(s);
         }
@@ -135,7 +135,7 @@ pub fn ketnyelvu(eredeti: &[Szegmens], forditott: &[Szegmens]) -> Vec<Szegmens> 
         .iter()
         .enumerate()
         .map(|(i, e)| match forditott.get(i) {
-            Some(f) if f.szoveg != e.szoveg => Szegmens { szoveg: format!("{}\n{}", e.szoveg, f.szoveg), ..e.clone() },
+            Some(f) if f.szoveg != e.szoveg => Szegmens { szavak: Vec::new(), szoveg: format!("{}\n{}", e.szoveg, f.szoveg), ..e.clone() },
             _ => e.clone(),
         })
         .collect()
@@ -146,7 +146,7 @@ mod tests {
     use super::*;
 
     fn sz(i: i64, t: &str) -> Szegmens {
-        Szegmens { kezdet_ms: i * 1000, veg_ms: i * 1000 + 900, szoveg: t.into() }
+        Szegmens { szavak: Vec::new(), kezdet_ms: i * 1000, veg_ms: i * 1000 + 900, szoveg: t.into() }
     }
 
     #[test]

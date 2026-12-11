@@ -336,7 +336,7 @@ mod tests {
     use super::*;
 
     fn sz(i: i64, t: &str) -> Szegmens {
-        Szegmens { kezdet_ms: i * 10_000, veg_ms: i * 10_000 + 9000, szoveg: t.into() }
+        Szegmens { szavak: Vec::new(), kezdet_ms: i * 10_000, veg_ms: i * 10_000 + 9000, szoveg: t.into() }
     }
 
     #[test]

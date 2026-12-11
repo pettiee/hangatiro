@@ -180,9 +180,18 @@ fn kiszolgalas(
             let (szegmensek, kesz) = adat();
             let j = serde_json::json!({
                 "kesz": kesz,
-                "szegmensek": szegmensek.iter().map(|s| serde_json::json!({
-                    "a": s.kezdet_ms as f64 / 1000.0, "b": s.veg_ms as f64 / 1000.0, "t": s.szoveg
-                })).collect::<Vec<_>>()
+                "szegmensek": szegmensek.iter().map(|s| {
+                    let mut o = serde_json::json!({
+                        "a": s.kezdet_ms as f64 / 1000.0, "b": s.veg_ms as f64 / 1000.0, "t": s.szoveg
+                    });
+                    // szavak a szókiemeléshez: [kezdet, vég, szöveg]
+                    if !s.szavak.is_empty() {
+                        o["w"] = s.szavak.iter().map(|w| serde_json::json!([
+                            w.kezdet_ms as f64 / 1000.0, w.veg_ms as f64 / 1000.0, w.szoveg
+                        ])).collect();
+                    }
+                    o
+                }).collect::<Vec<_>>()
             });
             valasz(&mut folyam, "200 OK", "application/json", j.to_string().as_bytes())
         }
@@ -296,6 +305,8 @@ h1{font-size:20px;font-weight:650;margin:0 0 14px;letter-spacing:-.01em}
 .cap span{white-space:pre-line;display:inline;background:rgba(0,0,0,.72);color:#fff;font-size:var(--cap);line-height:1.35;padding:.12em .45em;border-radius:6px;-webkit-box-decoration-break:clone;box-decoration-break:clone;font-weight:500;text-shadow:0 1px 2px rgba(0,0,0,.5)}
 .stage.hang .cap span{background:none;font-size:calc(var(--cap) * 1.15)}
 .cap.ures{opacity:0}
+.cap span.szo{display:inline;background:none;padding:0 .1em;margin:0 -.1em;border-radius:.3em;font-size:inherit;line-height:inherit;font-weight:inherit;transition:background-color .08s,color .08s}
+.cap span.szo.most{background:#ffd43b;color:#111;text-shadow:none}
 .stage:fullscreen{border-radius:0;aspect-ratio:auto;width:100vw;height:100vh}
 .stage:-webkit-full-screen{border-radius:0;width:100vw;height:100vh}
 .stage:fullscreen .cap{--cap:40px}
@@ -321,6 +332,7 @@ h1{font-size:20px;font-weight:650;margin:0 0 14px;letter-spacing:-.01em}
   <button id="kisebb" title="Kisebb felirat">A−</button><button id="nagyobb" title="Nagyobb felirat">A+</button>
   <label><input type="checkbox" id="felirat" checked> Felirat</label>
   <label><input type="checkbox" id="kovet" checked> Átirat követése</label>
+  <label title="Az éppen elhangzó szó kiemelése a feliratban"><input type="checkbox" id="szokiem" checked> Szókiemelés</label>
   <span class="sep"></span>
   <span class="allapot" id="allapot"></span>
   <a href="felirat.srt" download>Felirat letöltése (.srt)</a>
@@ -334,6 +346,7 @@ const B = {{BEALLIT}};
 const stage = document.getElementById("stage"), cap = document.getElementById("cap"), capt = document.getElementById("capt");
 const lista = document.getElementById("lista"), allapot = document.getElementById("allapot");
 let szeg = [], kesz = false, aktiv = -1, sorok = [];
+let szavak = [], szoAktiv = -1, feliratUjra = false;
 let ido = () => 0, ugras = () => {};
 // az alkalmazásból kapott kezdőidő (pl. egy összefoglaló-pontra kattintva): #t=123.4
 const KEZD = parseFloat((location.hash.match(/t=([\d.]+)/) || [])[1] || "0");
@@ -357,7 +370,7 @@ async function frissit(){
   try{
     const r = await fetch("adat.json", {cache:"no-store"}); const j = await r.json();
     const valtozott = j.szegmensek.length !== szeg.length;
-    szeg = j.szegmensek; kesz = j.kesz;
+    szeg = j.szegmensek; kesz = j.kesz; feliratUjra = true;
     if (valtozott) rajzLista();
     allapot.textContent = kesz ? "" : "Az átírás még tart, a felirat menet közben bővül…";
   }catch(e){ allapot.textContent = "A Hangátíró be van zárva? Az átirat nem frissül."; }
@@ -372,6 +385,23 @@ function keres(t){
   return ki;
 }
 
+// a felirat kirajzolása; ha ismertek a szavak, mindegyik külön elem, hogy kiemelhető legyen
+function feliratRajz(i){
+  capt.textContent = ""; szavak = []; szoAktiv = -1;
+  if (i < 0) return;
+  const s = szeg[i];
+  if (!s.w || !document.getElementById("szokiem").checked){ capt.textContent = s.t; return; }
+  let pos = 0;
+  for (const w of s.w){
+    const k = s.t.indexOf(w[2], pos);
+    if (k < 0){ capt.textContent = s.t; szavak = []; return; }   // nem egyezik: sima felirat
+    if (k > pos) capt.append(s.t.slice(pos, k));
+    const e = document.createElement("span"); e.className = "szo"; e.textContent = w[2];
+    capt.append(e); szavak.push([w[0], w[1], e]); pos = k + w[2].length;
+  }
+  if (pos < s.t.length) capt.append(s.t.slice(pos));
+}
+
 function ciklus(){
   const t = ido() || 0, i = keres(t);
   if (i !== aktiv){
@@ -384,7 +414,17 @@ function ciklus(){
         lista.scrollTo({top: r, behavior: "smooth"});
       }
     }
-    capt.textContent = i >= 0 ? szeg[i].t : "";
+    feliratUjra = true;
+  }
+  if (feliratUjra){ feliratUjra = false; feliratRajz(i); }
+  // a most elhangzó szó kiemelése (a szavak a következő szó kezdetéig tartanak)
+  let j = -1;
+  for (let k = 0; k < szavak.length; k++){ if (szavak[k][0] <= t + 0.03) j = k; else break; }
+  if (j >= 0 && t > szavak[j][1] + 0.3) j = -1;
+  if (j !== szoAktiv){
+    if (szavak[szoAktiv]) szavak[szoAktiv][2].classList.remove("most");
+    if (szavak[j]) szavak[j][2].classList.add("most");
+    szoAktiv = j;
   }
   cap.classList.toggle("ures", !(i >= 0 && document.getElementById("felirat").checked));
   requestAnimationFrame(ciklus);
@@ -430,6 +470,10 @@ const meretAll = () => { document.documentElement.style.setProperty("--cap", mer
 document.getElementById("kisebb").onclick = () => { meret = Math.max(14, meret - 3); meretAll(); };
 document.getElementById("nagyobb").onclick = () => { meret = Math.min(64, meret + 3); meretAll(); };
 meretAll();
+// szókiemelés be/ki (megjegyzi)
+const szk = document.getElementById("szokiem");
+try{ szk.checked = localStorage.getItem("hangatiro.szokiem") !== "0"; }catch(e){}
+szk.onchange = () => { feliratUjra = true; try{ localStorage.setItem("hangatiro.szokiem", szk.checked ? "1" : "0"); }catch(e){} };
 document.getElementById("teljes").onclick = () => {
   if (document.fullscreenElement || document.webkitFullscreenElement){
     (document.exitFullscreen || document.webkitExitFullscreen).call(document);
@@ -460,7 +504,7 @@ mod tests {
     fn szerver_oldal_adat_es_range() {
         let ut = std::env::temp_dir().join("hangatiro_teszt.mp4");
         std::fs::write(&ut, (0..1000u32).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
-        let szeg = vec![Szegmens { kezdet_ms: 1500, veg_ms: 3000, szoveg: "Szia </script>".into() }];
+        let szeg = vec![Szegmens { szavak: Vec::new(), kezdet_ms: 1500, veg_ms: 3000, szoveg: "Szia </script>".into() }];
         let url = cim_teszthez("Próba <b>", Media::Fajl { utvonal: ut.clone() }, Arc::new(move || (szeg.clone(), true))).unwrap();
         let tok = url.split('/').nth(3).unwrap().to_string();
 

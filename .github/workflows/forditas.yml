@@ -8,6 +8,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# egy pull requestnél az újabb feltöltés leállítja a régebbi, még futó próbát
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: write   # a kész app kiadásként (Release) való közzétételéhez
 
@@ -32,11 +37,14 @@ jobs:
           afconvert proba.wav proba.m4a -f m4af -d aac
           # a legkisebb modell (75 MB) elég a működés ellenőrzéséhez
           curl -sL -o tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
-          "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en > atirat.txt
+          "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en > atirat.txt 2> naplo.txt
+          cat naplo.txt
           echo "--- átirat ---"; cat atirat.txt
           # a lépés csak akkor sikeres, ha a szövegben tényleg benne vannak a kimondott szavak
           grep -qi "test" atirat.txt || { echo "HIBA: hiányzik a 'test' szó"; exit 1; }
           grep -qi "weather" atirat.txt || { echo "HIBA: hiányzik a 'weather' szó"; exit 1; }
+          # szavankénti idők (a lejátszó szókiemeléséhez)
+          grep -qi "Szavak: .*weather@" naplo.txt || { echo "HIBA: hiányoznak a szavankénti idők"; exit 1; }
           echo "A próba-átírás sikerült."
           # ugyanez saját szótárral (a szótár nem ronthatja el az átírást)
           "Hangátíró.app/Contents/MacOS/hangatiro" --teszt tiny.bin proba.m4a en "Pettiee, Smart Day" > atirat2.txt
@@ -169,6 +177,8 @@ jobs:
           # a lépés csak akkor sikeres, ha a szövegben tényleg benne vannak a kimondott szavak
           if ($szoveg -notmatch "test") { throw "HIBA: hiányzik a 'test' szó" }
           if ($szoveg -notmatch "weather") { throw "HIBA: hiányzik a 'weather' szó" }
+          # szavankénti idők (a lejátszó szókiemeléséhez)
+          if ((Get-Content atirat.txt.hiba -Raw -Encoding utf8) -notmatch "Szavak: .*weather@") { throw "HIBA: hiányoznak a szavankénti idők" }
           "A próba-átírás sikerült."
           # ugyanez saját szótárral (a szótár nem ronthatja el az átírást)
           Atiras '--teszt tiny.bin proba.wav en "Pettiee, Smart Day"' atirat2.txt
