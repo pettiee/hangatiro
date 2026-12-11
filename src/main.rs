@@ -1,7 +1,7 @@
 //! Hangátíró – hangfájlok átírása szöveggé a Whisper modellel.
 //!
 //! Két feldolgozási mód van:
-//! * helyben, a gépen (whisper.cpp; Macen a grafikus egységen, Windowson a processzoron),
+//! * helyben, a gépen (whisper.cpp; a grafikus egységen: Macen Metal, Windowson Vulkan),
 //! * a Groq felhőszolgáltatással (saját API-kulccsal), ami sokkal gyorsabb.
 //!
 //! Ráhúzol egy hang- vagy videófájlt (vagy többet, egy egész mappát), vagy beillesztesz
@@ -19,6 +19,8 @@ mod groq_chat;
 mod lejatszo;
 mod modellek;
 mod motor;
+#[cfg(windows)]
+mod vulkan;
 mod youtube;
 
 use std::path::{Path, PathBuf};
@@ -1776,7 +1778,13 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
                 groq::atiras(&kulcs, &args[2], &hang, nyelv, &szotar, Arc::new(|_| {}), Arc::new(|_| {}), leall).map(|sz| (sz, "a Groqnál"))
             } else {
                 motor::atiras(Path::new(&args[2]), &hang, nyelv, &szotar, Arc::new(|_| {}), Arc::new(|_| {}), || {}, leall)
-                    .map(|(sz, gpu)| (sz, if gpu { "a grafikus egységen (Metal)" } else { "a processzoron" }))
+                    .map(|(sz, gpu)| {
+                        let hol = match (gpu, motor::grafikus_gyorsitas()) {
+                            (true, Some(g)) => format!("a grafikus egységen ({g})"),
+                            _ => "a processzoron".into(),
+                        };
+                        (sz, &*Box::leak(hol.into_boxed_str()))
+                    })
             };
             Some(match eredmeny {
                 Ok((sz, hol)) if !sz.is_empty() => {
@@ -1815,6 +1823,8 @@ fn mutatas_mappaban(fajl: &Path) {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    vulkan::elokeszites();
     motor::naplo_elnemitas();
 
     let args: Vec<String> = std::env::args().collect();

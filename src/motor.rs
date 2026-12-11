@@ -150,6 +150,17 @@ pub fn naplo_elnemitas() {
     whisper_rs::install_logging_hooks();
 }
 
+/// A grafikus gyorsítás neve, ha ezen a gépen elérhető: Macen mindig a Metal,
+/// Windowson a Vulkan, ha van videókártya (különben a processzoron fut).
+pub fn grafikus_gyorsitas() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return Some("Metal".into());
+    #[cfg(windows)]
+    return crate::vulkan::videokartya().map(|(_, n)| format!("Vulkan, {n}"));
+    #[cfg(not(any(target_os = "macos", windows)))]
+    None
+}
+
 /// Új szegmens érkezésekor hívott függvény (élő megjelenítéshez).
 pub type SzegmensFv = Arc<dyn Fn(Szegmens) + Send + Sync>;
 /// Százalékos haladás (0–100) jelzése.
@@ -157,7 +168,7 @@ pub type HaladasFv = Arc<dyn Fn(i32) + Send + Sync>;
 
 /// Átírja a hangot szöveggé.
 ///
-/// Először a grafikus egységen (Metal) próbálja, mert az sokkal gyorsabb. Ha ott
+/// Először a grafikus egységen (Macen Metal, Windowson Vulkan) próbálja, mert az sokkal gyorsabb. Ha ott
 /// hiba történik (pl. virtuális gépen, vagy kevés a grafikus memória), magától
 /// újrakezdi a processzoron. Ilyenkor előtte meghívja az `elolrol` függvényt,
 /// hogy a felület törölhesse a félkész eredményt.
@@ -176,8 +187,7 @@ pub fn atiras(
     elolrol: impl Fn(),
     leallitas: Arc<AtomicBool>,
 ) -> Result<(Vec<Szegmens>, bool), String> {
-    // grafikus gyorsítás egyelőre csak Macen (Metal); Windowson a processzoron fut
-    let gpu_elerheto = cfg!(target_os = "macos");
+    let gpu_elerheto = grafikus_gyorsitas().is_some();
     if gpu_elerheto {
         match egy_futas(modell, hang, nyelv, szotar, true, uj_szegmens.clone(), haladas.clone(), leallitas.clone()) {
             Ok(sz) => return Ok((sz, true)),
@@ -205,6 +215,10 @@ fn egy_futas(
 ) -> Result<Vec<Szegmens>, String> {
     let mut cparam = WhisperContextParameters::default();
     cparam.use_gpu(gpu);
+    #[cfg(windows)]
+    if gpu && let Some((sorszam, _)) = crate::vulkan::videokartya() {
+        cparam.gpu_device(sorszam);
+    }
     let ctx = WhisperContext::new_with_params(modell, cparam)
         .map_err(|e| format!("Nem sikerült betölteni a modellt: {e}"))?;
     let mut allapot = ctx

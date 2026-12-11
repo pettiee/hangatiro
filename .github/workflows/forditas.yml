@@ -103,6 +103,21 @@ jobs:
           "CXXFLAGS=/EHsc" >> $env:GITHUB_ENV
           "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
 
+      # Vulkan SDK: a videókártyás átíráshoz (a shaderek lefordításához kell)
+      - name: Vulkan SDK telepítése
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          curl.exe -sSL -o vulkan_sdk.exe https://sdk.lunarg.com/sdk/download/latest/windows/vulkan_sdk.exe
+          Start-Process .\vulkan_sdk.exe -ArgumentList "--root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install" -Wait
+          if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw "a Vulkan SDK telepítése nem sikerült" }
+          "VULKAN_SDK=C:\VulkanSDK" >> $env:GITHUB_ENV
+          # a Vulkan-betöltő (vulkan-1.dll) tartaléknak bekerül az .exe-be
+          $dll = @(Get-ChildItem C:\VulkanSDK -Recurse -Filter vulkan-1.dll -ErrorAction SilentlyContinue) + @(Get-Item C:\Windows\System32\vulkan-1.dll -ErrorAction SilentlyContinue) | Select-Object -First 1
+          if (-not $dll) { throw "nincs vulkan-1.dll" }
+          "Vulkan-betöltő: $($dll.FullName) ($($dll.VersionInfo.FileVersion))"
+          "HANGATIRO_VULKAN_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
+
       - name: Rust frissítése
         run: rustup update stable && rustup default stable
 
@@ -117,6 +132,9 @@ jobs:
           $fuggosegek = & $dumpbin.FullName /dependents target\release\hangatiro.exe
           $fuggosegek | Select-String "\.dll"
           if ($fuggosegek -match "VCRUNTIME|MSVCP|vcomp") { throw "HIBA: az .exe a Visual C++ futtatókönyvtárat igényli" }
+          # a vulkan-1.dll csak késleltetve töltődik be, így nélküle is elindul a program
+          $kesleltetett = ($fuggosegek -join "`n") -split "delay load dependencies" | Select-Object -Last 1
+          if ($kesleltetett -notmatch "vulkan-1\.dll") { throw "HIBA: a vulkan-1.dll nincs késleltetve betöltve" }
           "Méret: {0:N1} MB" -f ((Get-Item target\release\hangatiro.exe).Length / 1MB)
 
       - name: Próba-átírás valódi hanggal
