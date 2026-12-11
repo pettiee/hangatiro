@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fordito: [clang]
+        fordito: [msvc, clang]
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -38,8 +38,14 @@ jobs:
           "CXX=$cl" >> $env:GITHUB_ENV
           & $cl --version
           "CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV
+          "CXXFLAGS=/EHsc" >> $env:GITHUB_ENV
       - run: rustup update stable && rustup default stable
-      - run: cargo build --release
+      - name: Fordítás
+        shell: pwsh
+        run: |
+          cargo build --release -vv 2>&1 | Out-File -Encoding utf8 forditas.log
+          if ($LASTEXITCODE -ne 0) { Get-Content forditas.log -Tail 80; exit 1 }
+          Select-String -Path forditas.log -Pattern 'ggml-cpu\.c|CMAKE_BUILD_TYPE|AVX|arch:|Adding CPU|GGML_' | Select-Object -First 40 | ForEach-Object { $_.Line.Substring(0, [Math]::Min(600, $_.Line.Length)) }
       - name: Mérés
         shell: pwsh
         run: |
@@ -57,9 +63,7 @@ jobs:
             if ($nyalab) { $env:HANGATIRO_NYALAB = "1" } else { Remove-Item Env:HANGATIRO_NYALAB -ErrorAction SilentlyContinue }
             $p = Start-Process -FilePath target\release\hangatiro.exe -ArgumentList "--teszt $modell proba.wav en" -NoNewWindow -Wait -PassThru -RedirectStandardOutput ki.txt -RedirectStandardError hiba.txt
             "=== ${{ matrix.fordito }} | $modell | nyaláb=$nyalab ==="
-            Get-Content hiba.txt, ki.txt -Encoding utf8 | Select-Object -First 4
+            Get-Content hiba.txt, ki.txt -Encoding utf8 | Select-Object -First 5
           }
           Meres base.bin $false
           Meres small.bin $false
-          Meres turbo.bin $false
-          Meres turbo.bin $true

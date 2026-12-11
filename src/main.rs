@@ -1770,6 +1770,7 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
                 Err(e) => return Some(hiba(e)),
             };
             eprintln!("Hang betöltve: {:.2} mp", hang.len() as f64 / motor::MINTAVETEL as f64);
+            eprintln!("Rendszer: {}", whisper_rs::print_system_info().trim());
             let inditas = std::time::Instant::now();
             let eredmeny = if parancs == "--groq-teszt" {
                 groq::atiras(&kulcs, &args[2], &hang, nyelv, &szotar, Arc::new(|_| {}), Arc::new(|_| {}), leall).map(|sz| (sz, "a Groqnál"))
