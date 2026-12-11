@@ -20,7 +20,7 @@ whisper-rs = { version = "0.16", features = ["metal"] }
 
 # Windowson a videókártyán (Vulkan), ha van; különben a processzoron
 [target.'cfg(windows)'.dependencies]
-whisper-rs = { version = "0.16", features = ["vulkan"] }
+whisper-rs = { version = "0.16", features = ["vulkan", "raw-api"] }
 
 # Windowson az .exe ikonja és adatai (build.rs)
 [target.'cfg(windows)'.build-dependencies]
