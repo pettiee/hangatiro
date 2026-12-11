@@ -396,8 +396,13 @@ if (B.fajta === "youtube"){
   window.onYouTubeIframeAPIReady = () => {
     const p = new YT.Player("yt", { videoId: B.ytId,
       playerVars: { playsinline: 1, rel: 0, fs: 0, cc_load_policy: 0, iv_load_policy: 3, origin: location.origin, start: Math.floor(KEZD) },
-      events: { onReady: () => { if (KEZD > 0) { p.seekTo(KEZD, true); p.playVideo(); } }, onError: e => { document.getElementById("megj").textContent =
+      events: { onReady: () => { ytFeliratKi(); if (KEZD > 0) { p.seekTo(KEZD, true); p.playVideo(); } },
+        // a YouTube saját feliratát kikapcsoljuk (a lejátszás indulásakor töltődik be), különben
+        // két felirat látszana egymáson; a cc_load_policy: 0 ezt nem tiltja, ha a néző fiókjában be van kapcsolva
+        onStateChange: e => { if (e.data === 1) ytFeliratKi(); },
+        onApiChange: () => ytFeliratKi(), onError: e => { document.getElementById("megj").textContent =
         "A YouTube nem engedi ezt a videót beágyazva lejátszani (hibakód: " + e.data + "). Az átirat és a felirat letöltése ettől még működik."; } } });
+    function ytFeliratKi(){ try { p.setOption("captions", "track", {}); p.unloadModule("captions"); p.unloadModule("cc"); } catch (_) {} }
     ido = () => (p.getCurrentTime ? p.getCurrentTime() : 0);
     ugras = t => { p.seekTo(t, true); p.playVideo(); };
   };
