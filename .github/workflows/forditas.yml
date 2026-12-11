@@ -52,15 +52,23 @@ jobs:
           grep -qi "weather" atirat2.txt || { echo "HIBA: a szótáras átírás hibás"; exit 1; }
           echo "A szótáras átírás is sikerült."
 
-      - name: Diktálás-próba (két mondat szünettel)
+      - name: Diktálás-próba (szünettel és szünet nélkül)
         shell: bash -euo pipefail {0}
         run: |
           plutil -extract NSMicrophoneUsageDescription raw "Hangátíró.app/Contents/Info.plist"
           say -o dikt.wav --data-format=LEI16@22050 "Hello, this is the first sentence. [[slnc 1500]] The weather is nice today."
           "Hangátíró.app/Contents/MacOS/hangatiro" --diktalas-teszt tiny.bin dikt.wav en > dikt.txt
-          echo "--- mondatok ---"; cat dikt.txt
-          [ "$(grep -c . dikt.txt)" -eq 2 ] || { echo "HIBA: két mondatot kellett volna találni"; exit 1; }
-          sed -n 2p dikt.txt | grep -qi "weather" || { echo "HIBA: a második mondat hibás"; exit 1; }
+          echo "--- szünettel ---"; cat dikt.txt
+          grep -qi "first" dikt.txt || { echo "HIBA: az első mondat hiányzik"; exit 1; }
+          grep -qi "weather" dikt.txt || { echo "HIBA: a második mondat hiányzik"; exit 1; }
+          # szünet nélküli, hosszú beszéd: közben is kell szövegnek megjelennie (több darabban)
+          say -o hosszu.wav --data-format=LEI16@22050 "Hello, this is the first sentence and I keep talking without any break. The weather is nice today and the sun is shining over the city. Now I am walking to the market to buy some fresh bread and apples. Then I will go home and cook dinner for my family and friends. Finally we sit together and talk about the very last story of the evening."
+          "Hangátíró.app/Contents/MacOS/hangatiro" --diktalas-teszt tiny.bin hosszu.wav en > hosszu.txt
+          echo "--- szünet nélkül ---"; cat hosszu.txt
+          [ "$(grep -c . hosszu.txt)" -ge 2 ] || { echo "HIBA: szünet nélkül is több darabban kellett volna írnia"; exit 1; }
+          grep -qi "first" hosszu.txt || { echo "HIBA: az eleje hiányzik"; exit 1; }
+          grep -qi "market" hosszu.txt || { echo "HIBA: a közepe hiányzik"; exit 1; }
+          tail -n 1 hosszu.txt | grep -qiE "story|evening" || { echo "HIBA: a vége hiányzik"; exit 1; }
           echo "A diktálás-próba sikerült."
 
       - name: A helyi modellek letöltési címeinek ellenőrzése
@@ -196,7 +204,7 @@ jobs:
           if ((Get-Content atirat2.txt -Raw -Encoding utf8) -notmatch "weather") { throw "HIBA: a szótáras átírás hibás" }
           "A szótáras átírás is sikerült."
 
-      - name: Diktálás-próba (két mondat szünettel)
+      - name: Diktálás-próba (szünettel és szünet nélkül)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -215,10 +223,29 @@ jobs:
           Get-Content dikt.hiba -Encoding utf8
           "--- mondatok ---"
           $sorok = @(Get-Content dikt.txt -Encoding utf8 | Where-Object { $_.Trim() })
+          "--- szünettel ---"
           $sorok
           if ($p.ExitCode -ne 0) { throw "HIBA: a program $($p.ExitCode) kóddal állt le" }
-          if ($sorok.Count -ne 2) { throw "HIBA: két mondatot kellett volna találni" }
-          if ($sorok[1] -notmatch "weather") { throw "HIBA: a második mondat hibás" }
+          $mind = $sorok -join " "
+          if ($mind -notmatch "first") { throw "HIBA: az első mondat hiányzik" }
+          if ($mind -notmatch "weather") { throw "HIBA: a második mondat hiányzik" }
+          # szünet nélküli, hosszú beszéd: közben is kell szövegnek megjelennie (több darabban)
+          $hang = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $hang.SetOutputToWaveFile("$PWD\hosszu.wav", $formatum)
+          $hang.Speak("Hello, this is the first sentence and I keep talking without any break. The weather is nice today and the sun is shining over the city. Now I am walking to the market to buy some fresh bread and apples. Then I will go home and cook dinner for my family and friends. Finally we sit together and talk about the very last story of the evening.")
+          $hang.Dispose()
+          $p = Start-Process -FilePath target\release\hangatiro.exe -ArgumentList '--diktalas-teszt tiny.bin hosszu.wav en' `
+            -NoNewWindow -Wait -PassThru -RedirectStandardOutput hosszu.txt -RedirectStandardError hosszu.hiba
+          Get-Content hosszu.hiba -Encoding utf8
+          $h = @(Get-Content hosszu.txt -Encoding utf8 | Where-Object { $_.Trim() })
+          "--- szünet nélkül ---"
+          $h
+          if ($p.ExitCode -ne 0) { throw "HIBA: a program $($p.ExitCode) kóddal állt le" }
+          if ($h.Count -lt 2) { throw "HIBA: szünet nélkül is több darabban kellett volna írnia" }
+          $teljes = $h -join " "
+          if ($teljes -notmatch "first") { throw "HIBA: az eleje hiányzik" }
+          if ($teljes -notmatch "market") { throw "HIBA: a közepe hiányzik" }
+          if ($h[-1] -notmatch "story|evening") { throw "HIBA: a vége hiányzik" }
           "A diktálás-próba sikerült."
 
       - name: YouTube-próba (tájékoztató jellegű)

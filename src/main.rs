@@ -936,10 +936,11 @@ impl Alkalmazas {
             mod_,
             nyelv: NYELVEK[self.b.nyelv].1.to_string(),
             szotar: motor::szotar_prompt(&self.b.szotar),
+            beiras: self.b.dikt_beiras,
         }
     }
 
-    /// Diktálás: be/ki gomb, állapot, az utoljára beírt mondat.
+    /// Diktálás: be/ki gomb, állapot, a diktált szöveg (másolható, menthető).
     fn diktalas_sor(&mut self, ui: &mut egui::Ui) {
         {
             let uj = self.diktalas_beallitas();
@@ -950,13 +951,13 @@ impl Alkalmazas {
         }
         let allapot = self.diktalas.allapot.lock().unwrap().clone();
         let be = self.diktalas.bekapcsolva();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let gomb = if be { RichText::new("⏹ Diktálás leállítása").color(PIROS) } else { RichText::new("🎙 Diktálás") };
             if ui
                 .button(gomb)
                 .on_hover_text(format!(
-                    "Folyamatos diktálás bármelyik programba: bekapcsolva minden rövid szünet után beírja az elhangzott \
-mondatot oda, ahol a kurzor áll. Gyorsbillentyű: {} (be és ki). A fenti beállításokkal (gépen vagy Groqgal, a megadott nyelven) ír át.",
+                    "Folyamatos diktálás: beszéd közben, szünet nélkül is írja a szöveget. Ha a „Beírás a programba” be van \
+kapcsolva, oda is beírja, ahol a kurzor áll. Gyorsbillentyű: {} (be és ki). A fenti beállításokkal (gépen vagy Groqgal, a megadott nyelven) ír át.",
                     diktalas::GYORSBILLENTYU
                 ))
                 .clicked()
@@ -966,21 +967,56 @@ mondatot oda, ahol a kurzor áll. Gyorsbillentyű: {} (be és ki). A fenti beál
             let (szoveg, szin) = match (&allapot, be) {
                 (diktalas::Allapot::Hiba(h), false) => (h.clone(), Some(PIROS)),
                 (diktalas::Allapot::Betoltes, _) => ("A modell betöltése…".into(), None),
-                (diktalas::Allapot::Atir, true) => ("Átírás…".into(), Some(ZOLD)),
-                (_, true) => ("Hallgatlak… (beszélj, a szünetek után beírom)".into(), Some(ZOLD)),
+                (_, true) => ("Hallgatlak… beszélj nyugodtan".into(), Some(ZOLD)),
                 _ => (format!("Gyorsbillentyű: {}", diktalas::GYORSBILLENTYU), None),
             };
             match szin {
                 Some(c) => ui.colored_label(c, szoveg),
                 None => ui.label(RichText::new(szoveg).weak()),
             };
+            ui.add_enabled_ui(!be, |ui| {
+                ui.checkbox(&mut self.b.dikt_beiras, "Beírás a programba")
+                    .on_hover_text("Ha ki van kapcsolva, a szöveg csak itt, az ablakban jelenik meg (nem ír be sehova).");
+            });
         });
         if let Some(h) = &self.gyorsbillentyu_hiba {
             ui.label(RichText::new(h).weak().size(12.5));
         }
-        let utolso = self.diktalas.utolso.lock().unwrap().clone();
-        if be && !utolso.is_empty() {
-            ui.label(RichText::new(format!("Utoljára beírva: {utolso}")).weak().size(12.5));
+        let szoveg = self.diktalas.szoveg.lock().unwrap().clone();
+        let elo = self.diktalas.elo.lock().unwrap().clone();
+        if !szoveg.is_empty() || !elo.is_empty() || be {
+            // a teljes diktált szöveg + a még bizonytalan vég szürkén
+            let mut mutat = szoveg.clone();
+            if !elo.is_empty() {
+                if !mutat.is_empty() && !mutat.ends_with('\n') {
+                    mutat.push(' ');
+                }
+                mutat.push_str(&elo);
+            }
+            egui::ScrollArea::vertical().id_salt("diktalt").max_height(130.0).stick_to_bottom(true).show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut mutat.as_str())
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(4)
+                        .hint_text("Itt jelenik meg, amit mondasz…"),
+                );
+            });
+            ui.horizontal(|ui| {
+                let van = !szoveg.is_empty() || !elo.is_empty();
+                if ui.add_enabled(van, egui::Button::new("📋 Másolás")).clicked() {
+                    ui.ctx().copy_text(format!("{szoveg}{}{elo}", if szoveg.is_empty() || elo.is_empty() { "" } else { " " }));
+                }
+                if ui.add_enabled(van, egui::Button::new("💾 Mentés…")).clicked()
+                    && let Some(cel) = rfd::FileDialog::new().set_file_name("diktalas.txt").add_filter("Szöveg", &["txt"]).save_file()
+                {
+                    if let Err(e) = std::fs::write(&cel, format!("{szoveg}\n")) {
+                        self.gyorsbillentyu_hiba = Some(format!("A mentés nem sikerült: {e}"));
+                    }
+                }
+                if ui.add_enabled(!szoveg.is_empty() && !be, egui::Button::new("🗑 Törlés")).clicked() {
+                    self.diktalas.szoveg.lock().unwrap().clear();
+                }
+            });
         }
     }
 
@@ -1877,23 +1913,39 @@ fn teszt_mod(args: &[String]) -> Option<i32> {
                 Err(e) => return Some(hiba(e)),
             };
             eprintln!("Felismerő: {}", if f.gpu { "grafikus egységen" } else { "processzoron" });
-            let mut figyelo = diktalas::Szunetfigyelo::uj(motor::MINTAVETEL);
-            let mut darabok = Vec::new();
-            for d in hang.chunks(motor::MINTAVETEL as usize / 50) {
-                darabok.extend(figyelo.betesz(d));
-            }
-            darabok.extend(figyelo.lezar());
-            for d in darabok {
-                let t0 = std::time::Instant::now();
-                let mp = d.len() as f32 / motor::MINTAVETEL as f32;
-                match f.atir(&d, &nyelv, "") {
-                    Ok(t) => {
-                        let ki = diktalas::tisztitas(&t, mp);
-                        eprintln!("({mp:.1} mp hang, {:.2} mp alatt)", t0.elapsed().as_secs_f32());
-                        println!("{}", ki.unwrap_or_else(|| "[kiszűrve]".into()));
-                    }
+            let mut folyamat = diktalas::Folyamatos::uj(motor::MINTAVETEL, diktalas::Beallitasok::helyi(f.gpu));
+            let mut atir = |mintak: &[f32], elozo: &str| {
+                let r = f.atir(mintak, &nyelv, elozo);
+                if let Ok(t) = &r {
+                    eprintln!("[átírás {:.1} mp hangból: {t}]", mintak.len() as f32 / motor::MINTAVETEL as f32);
+                }
+                r
+            };
+            // a hangot úgy adagoljuk, mintha a mikrofon adná (valós időben nem várunk)
+            let mut esemenyek = Vec::new();
+            let kiir = |mp: f32, e: diktalas::Esemeny| {
+                if let diktalas::Esemeny::Vegleges(t) = e {
+                    eprintln!("({mp:.1}. mp-nél)");
+                    println!("{t}");
+                }
+            };
+            for (i, d) in hang.chunks(motor::MINTAVETEL as usize / 50).enumerate() {
+                let mp = (i * (motor::MINTAVETEL as usize / 50)) as f32 / motor::MINTAVETEL as f32;
+                match folyamat.halad(d, &mut atir) {
+                    Ok(e) => esemenyek.extend(e.into_iter().map(|e| (mp, e))),
                     Err(e) => return Some(hiba(e)),
                 }
+                for (m, e) in esemenyek.drain(..) {
+                    kiir(m, e);
+                }
+            }
+            match folyamat.lezar(&mut atir) {
+                Ok(e) => {
+                    for e in e {
+                        kiir(f32::NAN, e);
+                    }
+                }
+                Err(e) => return Some(hiba(e)),
             }
             Some(0)
         }
