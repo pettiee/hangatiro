@@ -66,8 +66,9 @@ jobs:
           "Hangátíró.app/Contents/MacOS/hangatiro" --diktalas-teszt tiny.bin hosszu.wav en > hosszu.txt
           echo "--- szünet nélkül ---"; cat hosszu.txt
           [ "$(grep -c . hosszu.txt)" -ge 2 ] || { echo "HIBA: szünet nélkül is több darabban kellett volna írnia"; exit 1; }
-          head -n 1 hosszu.txt | grep -qi "first" || { echo "HIBA: az első darab hibás"; exit 1; }
-          tail -n 1 hosszu.txt | grep -qiE "story|evening|friends" || { echo "HIBA: a vége hiányzik"; exit 1; }
+          grep -qi "first" hosszu.txt || { echo "HIBA: az eleje hiányzik"; exit 1; }
+          grep -qi "market" hosszu.txt || { echo "HIBA: a közepe hiányzik"; exit 1; }
+          tail -n 1 hosszu.txt | grep -qiE "story|evening" || { echo "HIBA: a vége hiányzik"; exit 1; }
           echo "A diktálás-próba sikerült."
 
       - name: A helyi modellek letöltési címeinek ellenőrzése
@@ -241,8 +242,10 @@ jobs:
           $h
           if ($p.ExitCode -ne 0) { throw "HIBA: a program $($p.ExitCode) kóddal állt le" }
           if ($h.Count -lt 2) { throw "HIBA: szünet nélkül is több darabban kellett volna írnia" }
-          if ($h[0] -notmatch "first") { throw "HIBA: az első darab hibás" }
-          if ($h[-1] -notmatch "story|evening|friends") { throw "HIBA: a vége hiányzik" }
+          $teljes = $h -join " "
+          if ($teljes -notmatch "first") { throw "HIBA: az eleje hiányzik" }
+          if ($teljes -notmatch "market") { throw "HIBA: a közepe hiányzik" }
+          if ($h[-1] -notmatch "story|evening") { throw "HIBA: a vége hiányzik" }
           "A diktálás-próba sikerült."
 
       - name: YouTube-próba (tájékoztató jellegű)
