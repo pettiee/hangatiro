@@ -23,6 +23,17 @@ pub struct Szegmens {
     pub kezdet_ms: i64,
     pub veg_ms: i64,
     pub szoveg: String,
+    /// a szegmens szavai időbélyeggel (a lejátszó szókiemeléséhez); üres, ha nem ismert
+    /// (pl. fordításnál vagy menet közben)
+    pub szavak: Vec<Szo>,
+}
+
+/// Egy kimondott szó és az ideje.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Szo {
+    pub kezdet_ms: i64,
+    pub veg_ms: i64,
+    pub szoveg: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +161,17 @@ pub fn naplo_elnemitas() {
     whisper_rs::install_logging_hooks();
 }
 
+/// A grafikus gyorsítás neve, ha ezen a gépen elérhető: Macen mindig a Metal,
+/// Windowson a Vulkan, ha van videókártya (különben a processzoron fut).
+pub fn grafikus_gyorsitas() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return Some("Metal".into());
+    #[cfg(windows)]
+    return crate::vulkan::videokartya().map(|(_, n)| format!("Vulkan, {n}"));
+    #[cfg(not(any(target_os = "macos", windows)))]
+    None
+}
+
 /// Új szegmens érkezésekor hívott függvény (élő megjelenítéshez).
 pub type SzegmensFv = Arc<dyn Fn(Szegmens) + Send + Sync>;
 /// Százalékos haladás (0–100) jelzése.
@@ -157,7 +179,7 @@ pub type HaladasFv = Arc<dyn Fn(i32) + Send + Sync>;
 
 /// Átírja a hangot szöveggé.
 ///
-/// Először a grafikus egységen (Metal) próbálja, mert az sokkal gyorsabb. Ha ott
+/// Először a grafikus egységen (Macen Metal, Windowson Vulkan) próbálja, mert az sokkal gyorsabb. Ha ott
 /// hiba történik (pl. virtuális gépen, vagy kevés a grafikus memória), magától
 /// újrakezdi a processzoron. Ilyenkor előtte meghívja az `elolrol` függvényt,
 /// hogy a felület törölhesse a félkész eredményt.
@@ -176,8 +198,7 @@ pub fn atiras(
     elolrol: impl Fn(),
     leallitas: Arc<AtomicBool>,
 ) -> Result<(Vec<Szegmens>, bool), String> {
-    // grafikus gyorsítás egyelőre csak Macen (Metal); Windowson a processzoron fut
-    let gpu_elerheto = cfg!(target_os = "macos");
+    let gpu_elerheto = grafikus_gyorsitas().is_some();
     if gpu_elerheto {
         match egy_futas(modell, hang, nyelv, szotar, true, uj_szegmens.clone(), haladas.clone(), leallitas.clone()) {
             Ok(sz) => return Ok((sz, true)),
@@ -205,6 +226,17 @@ fn egy_futas(
 ) -> Result<Vec<Szegmens>, String> {
     let mut cparam = WhisperContextParameters::default();
     cparam.use_gpu(gpu);
+    // szavankénti időzítés (DTW): a modell figyelmi súlyaiból pontosabb, mint a becslés
+    if let Some(elo) = dtw_elobeallitas(modell) {
+        cparam.dtw_parameters(whisper_rs::DtwParameters {
+            mode: whisper_rs::DtwMode::ModelPreset { model_preset: elo },
+            ..Default::default()
+        });
+    }
+    #[cfg(windows)]
+    if gpu && let Some((sorszam, _)) = crate::vulkan::videokartya() {
+        cparam.gpu_device(sorszam);
+    }
     let ctx = WhisperContext::new_with_params(modell, cparam)
         .map_err(|e| format!("Nem sikerült betölteni a modellt: {e}"))?;
     let mut allapot = ctx
@@ -226,6 +258,7 @@ fn egy_futas(
         p.set_initial_prompt(szotar);
     }
     p.set_translate(false);
+    p.set_token_timestamps(true);
     p.set_print_progress(false);
     p.set_print_realtime(false);
     p.set_print_special(false);
@@ -234,7 +267,7 @@ fn egy_futas(
     p.set_segment_callback_safe(move |d: whisper_rs::SegmentCallbackData| {
         let szoveg = d.text.trim().to_string();
         if !szoveg.is_empty() {
-            uj_szegmens(Szegmens {
+            uj_szegmens(Szegmens { szavak: Vec::new(),
                 kezdet_ms: d.start_timestamp * 10,
                 veg_ms: d.end_timestamp * 10,
                 szoveg,
@@ -261,6 +294,7 @@ fn egy_futas(
     }
     eredmeny.map_err(|e| format!("Hiba az átírás közben: {e}"))?;
 
+    let eot = ctx.token_eot();
     let mut ki = Vec::new();
     for szeg in allapot.as_iter() {
         let szoveg = szeg
@@ -268,14 +302,72 @@ fn egy_futas(
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
         if !szoveg.is_empty() {
-            ki.push(Szegmens {
-                kezdet_ms: szeg.start_timestamp() * 10,
-                veg_ms: szeg.end_timestamp() * 10,
-                szoveg,
-            });
+            let mut tokenek = Vec::new();
+            for i in 0..szeg.n_tokens() {
+                let Some(t) = szeg.get_token(i) else { continue };
+                if t.token_id() >= eot {
+                    continue; // vezérlő- és időbélyeg-tokenek
+                }
+                let d = t.token_data();
+                let kezdet = if d.t_dtw >= 0 { d.t_dtw } else { d.t0 };
+                tokenek.push((t.to_bytes().unwrap_or_default().to_vec(), kezdet * 10, d.t1 * 10));
+            }
+            let (kezdet_ms, veg_ms) = (szeg.start_timestamp() * 10, szeg.end_timestamp() * 10);
+            ki.push(Szegmens { szavak: szavak_tokenekbol(&tokenek, kezdet_ms, veg_ms), kezdet_ms, veg_ms, szoveg });
         }
     }
     Ok(ki)
+}
+
+/// A modellfájl nevéből a DTW-szóidőzítés beállítása (ismeretlen modellnél nincs).
+fn dtw_elobeallitas(modell: &Path) -> Option<whisper_rs::DtwModelPreset> {
+    use whisper_rs::DtwModelPreset as D;
+    let nev = modell.file_name()?.to_string_lossy().to_lowercase();
+    Some(if nev.contains("large-v3-turbo") {
+        D::LargeV3Turbo
+    } else if nev.contains("large-v3") {
+        D::LargeV3
+    } else if nev.contains("small") {
+        D::Small
+    } else if nev.contains("base") {
+        D::Base
+    } else if nev.contains("tiny") {
+        D::Tiny
+    } else {
+        return None;
+    })
+}
+
+/// Tokenekből szavak: új szó ott kezdődik, ahol a token szóközzel indul. A szövegrészeket
+/// bájtonként fűzzük össze, mert egy ékezetes betű két token között is kettéválhat.
+/// A szó vége a következő szó kezdete (az utolsóé a szegmens vége), így a kiemelés folyamatos.
+pub fn szavak_tokenekbol(tokenek: &[(Vec<u8>, i64, i64)], szeg_kezdet: i64, szeg_veg: i64) -> Vec<Szo> {
+    let mut nyers: Vec<(Vec<u8>, i64)> = Vec::new();
+    for (bajtok, kezdet, _) in tokenek {
+        let uj_szo = bajtok.first() == Some(&b' ') || nyers.is_empty();
+        if uj_szo {
+            nyers.push((bajtok.clone(), *kezdet));
+        } else if let Some(utolso) = nyers.last_mut() {
+            utolso.0.extend_from_slice(bajtok);
+        }
+    }
+    let mut szavak: Vec<Szo> = nyers
+        .into_iter()
+        .filter_map(|(b, k)| {
+            let szoveg = String::from_utf8_lossy(&b).trim().to_string();
+            (!szoveg.is_empty()).then(|| Szo { kezdet_ms: k.clamp(szeg_kezdet, szeg_veg), veg_ms: szeg_veg, szoveg })
+        })
+        .collect();
+    // az idők ne menjenek visszafelé, és minden szó a következő kezdetéig tartson
+    for i in 1..szavak.len() {
+        if szavak[i].kezdet_ms < szavak[i - 1].kezdet_ms {
+            szavak[i].kezdet_ms = szavak[i - 1].kezdet_ms;
+        }
+    }
+    for i in 0..szavak.len().saturating_sub(1) {
+        szavak[i].veg_ms = szavak[i + 1].kezdet_ms;
+    }
+    szavak
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +498,11 @@ pub fn tordeles(szegmensek: &[Szegmens]) -> Vec<Szegmens> {
         }
         // egy felirat legfeljebb két teljes sor; kis ráhagyással, hogy a két sor tényleg kijöjjön
         let darabok = darab_hatarral(&s.szoveg);
+        // ha ismerjük a szavakat, a darabok ideje a szavakéból jön
+        if let Some(d) = darabok_szavakkal(s, &darabok) {
+            ki.extend(d);
+            continue;
+        }
         let osszes: usize = darabok.iter().map(|d| d.chars().count()).sum::<usize>().max(1);
         let hossz = (s.veg_ms - s.kezdet_ms).max(0);
         let mut eddig = 0usize;
@@ -414,10 +511,34 @@ pub fn tordeles(szegmensek: &[Szegmens]) -> Vec<Szegmens> {
             let kezdet = s.kezdet_ms + hossz * eddig as i64 / osszes as i64;
             eddig += n;
             let veg = s.kezdet_ms + hossz * eddig as i64 / osszes as i64;
-            ki.push(Szegmens { kezdet_ms: kezdet, veg_ms: veg, szoveg: ket_sorra(&d, SOR_MAX) });
+            ki.push(Szegmens { szavak: Vec::new(), kezdet_ms: kezdet, veg_ms: veg, szoveg: ket_sorra(&d, SOR_MAX) });
         }
     }
     ki
+}
+
+/// A darabokhoz a szavaikat rendeli (a nem szóköz karakterek száma alapján).
+/// `None`, ha nincsenek szavak, vagy nem egyeznek a szöveggel.
+fn darabok_szavakkal(s: &Szegmens, darabok: &[String]) -> Option<Vec<Szegmens>> {
+    let betuk = |t: &str| t.chars().filter(|c| !c.is_whitespace()).count();
+    if s.szavak.is_empty() || s.szavak.iter().map(|w| betuk(&w.szoveg)).sum::<usize>() != betuk(&s.szoveg) {
+        return None;
+    }
+    let mut szavak = s.szavak.iter();
+    let mut ki = Vec::new();
+    for d in darabok {
+        let kell = betuk(d);
+        let mut van = 0;
+        let mut sajat = Vec::new();
+        while van < kell {
+            let w = szavak.next()?;
+            van += betuk(&w.szoveg);
+            sajat.push(w.clone());
+        }
+        let (Some(elso), Some(utolso)) = (sajat.first(), sajat.last()) else { return None };
+        ki.push(Szegmens { kezdet_ms: elso.kezdet_ms, veg_ms: utolso.veg_ms, szoveg: ket_sorra(d, SOR_MAX), szavak: sajat });
+    }
+    Some(ki)
 }
 
 /// Darabolás úgy, hogy minden darab kiférjen két sorba.
@@ -509,7 +630,7 @@ mod tests {
     use super::*;
 
     fn sz(a: i64, b: i64, t: &str) -> Szegmens {
-        Szegmens { kezdet_ms: a, veg_ms: b, szoveg: t.into() }
+        Szegmens { szavak: Vec::new(), kezdet_ms: a, veg_ms: b, szoveg: t.into() }
     }
 
     #[test]
@@ -592,5 +713,43 @@ mod tests {
             })
             .fold(0.0, f32::max);
         assert!(hiba < 0.02, "túl nagy eltérés: {hiba}");
+    }
+
+    #[test]
+    fn szavak_tokenekbol_ekezettel() {
+        // az „ő” két bájtja két tokenre esik szét
+        let o = "ő".as_bytes();
+        let t = vec![
+            (b" Sz".to_vec(), 100, 150),
+            (b"ia".to_vec(), 150, 200),
+            (vec![b' ', b'k', o[0]], 300, 350),
+            (vec![o[1], b'r'], 350, 400),
+            (b"!".to_vec(), 400, 410),
+        ];
+        let w = szavak_tokenekbol(&t, 0, 1000);
+        assert_eq!(w.iter().map(|x| x.szoveg.as_str()).collect::<Vec<_>>(), ["Szia", "kőr!"]);
+        assert_eq!((w[0].kezdet_ms, w[0].veg_ms), (100, 300));
+        assert_eq!((w[1].kezdet_ms, w[1].veg_ms), (300, 1000));
+    }
+
+    #[test]
+    fn tordeles_szavakkal() {
+        let szoveg = "Holnap délelőtt tízkor megyek a fogorvoshoz, utána pedig bevásárolni megyek a nagy piacra, ahol almát veszek.";
+        let szavak: Vec<Szo> = szoveg
+            .split(' ')
+            .enumerate()
+            .map(|(i, w)| Szo { kezdet_ms: i as i64 * 500, veg_ms: i as i64 * 500 + 500, szoveg: w.into() })
+            .collect();
+        let n = szavak.len() as i64;
+        let s = Szegmens { kezdet_ms: 0, veg_ms: n * 500, szoveg: szoveg.into(), szavak };
+        let t = tordeles(&[s]);
+        assert!(t.len() >= 2);
+        // minden szó megvan, sorrendben, és a darabok ideje a szavakéból jön
+        let osszes: Vec<String> = t.iter().flat_map(|d| d.szavak.iter().map(|w| w.szoveg.clone())).collect();
+        assert_eq!(osszes.join(" "), szoveg);
+        for d in &t {
+            assert_eq!(d.kezdet_ms, d.szavak[0].kezdet_ms);
+            assert_eq!(d.veg_ms, d.szavak.last().unwrap().veg_ms);
+        }
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::motor::{HaladasFv, MINTAVETEL, Szegmens, SzegmensFv};
+use crate::motor::{HaladasFv, MINTAVETEL, Szegmens, SzegmensFv, Szo};
 
 pub struct GroqModell {
     pub azonosito: &'static str,
@@ -120,19 +120,53 @@ pub fn valasz_feldolgozas(json: &str, eltolas_ms: i64) -> Result<Vec<Szegmens>, 
                 continue;
             }
             let mp = |k: &str| s.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
-            ki.push(Szegmens {
+            ki.push(Szegmens { szavak: Vec::new(),
                 kezdet_ms: eltolas_ms + (mp("start") * 1000.0).round() as i64,
                 veg_ms: eltolas_ms + (mp("end") * 1000.0).round() as i64,
                 szoveg: szoveg.to_string(),
             });
         }
+        szavak_szetosztasa(&mut ki, v.get("words").and_then(|w| w.as_array()), eltolas_ms);
     } else if let Some(t) = v.get("text").and_then(|t| t.as_str()) {
         // szegmensek nélküli válasz: egy darabként
         if !t.trim().is_empty() {
-            ki.push(Szegmens { kezdet_ms: eltolas_ms, veg_ms: eltolas_ms, szoveg: t.trim().to_string() });
+            ki.push(Szegmens { szavak: Vec::new(), kezdet_ms: eltolas_ms, veg_ms: eltolas_ms, szoveg: t.trim().to_string() });
         }
     }
     Ok(ki)
+}
+
+/// A Groq külön listában adja a szavakat: mindegyik ahhoz a szegmenshez kerül, amelynek
+/// idejébe a közepe esik (ha egyikbe sem, a legközelebbihez).
+fn szavak_szetosztasa(szegek: &mut [Szegmens], szavak: Option<&Vec<serde_json::Value>>, eltolas_ms: i64) {
+    let Some(szavak) = szavak else { return };
+    if szegek.is_empty() {
+        return;
+    }
+    let mut j = 0;
+    for w in szavak {
+        let szoveg = w.get("word").and_then(|x| x.as_str()).unwrap_or("").trim();
+        if szoveg.is_empty() {
+            continue;
+        }
+        let mp = |k: &str| eltolas_ms + (w.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) * 1000.0).round() as i64;
+        let (kezdet_ms, veg_ms) = (mp("start"), mp("end"));
+        let kozep = (kezdet_ms + veg_ms) / 2;
+        // a szegmensek időrendben vannak: csak előre lépünk
+        while j + 1 < szegek.len() && kozep >= szegek[j + 1].kezdet_ms {
+            j += 1;
+        }
+        szegek[j].szavak.push(Szo { kezdet_ms, veg_ms, szoveg: szoveg.to_string() });
+    }
+    // a kiemelés folyamatos legyen: minden szó a következő kezdetéig tart
+    for s in szegek.iter_mut() {
+        for i in 0..s.szavak.len().saturating_sub(1) {
+            s.szavak[i].veg_ms = s.szavak[i + 1].kezdet_ms.max(s.szavak[i].kezdet_ms);
+        }
+        if let Some(u) = s.szavak.last_mut() {
+            u.veg_ms = u.veg_ms.max(s.veg_ms);
+        }
+    }
 }
 
 /// Hibaüzenet a Groq válaszából, magyarul.
@@ -186,6 +220,8 @@ pub fn atiras(
             ("model", modell),
             ("response_format", "verbose_json"),
             ("timestamp_granularities[]", "segment"),
+            // szavankénti idők is (a lejátszó szókiemeléséhez)
+            ("timestamp_granularities[]", "word"),
             ("temperature", "0"),
         ];
         if nyelv != "auto" {
@@ -277,8 +313,19 @@ mod tests {
     fn valasz_es_hibak() {
         let j = r#"{"text":"x","segments":[{"start":0.5,"end":2.25,"text":" Szia! "},{"start":2.3,"end":3,"text":"  "}]}"#;
         let s = valasz_feldolgozas(j, 600_000).unwrap();
-        assert_eq!(s, vec![Szegmens { kezdet_ms: 600_500, veg_ms: 602_250, szoveg: "Szia!".into() }]);
+        assert_eq!(s, vec![Szegmens { szavak: Vec::new(), kezdet_ms: 600_500, veg_ms: 602_250, szoveg: "Szia!".into() }]);
         assert!(hibauzenet(401, "").contains("API-kulcs"));
         assert!(hibauzenet(400, r#"{"error":{"message":"bad file"}}"#).contains("bad file"));
+    }
+
+    #[test]
+    fn groq_szavak() {
+        let j = r#"{"text":"x","segments":[{"start":0.0,"end":1.0,"text":" Szia!"},{"start":1.2,"end":2.5,"text":" Hogy vagy?"}],
+            "words":[{"word":"Szia!","start":0.1,"end":0.6},{"word":"Hogy","start":1.2,"end":1.5},{"word":"vagy?","start":1.6,"end":2.0}]}"#;
+        let s = valasz_feldolgozas(j, 10_000).unwrap();
+        assert_eq!(s[0].szavak.len(), 1);
+        assert_eq!(s[1].szavak.iter().map(|w| w.szoveg.as_str()).collect::<Vec<_>>(), ["Hogy", "vagy?"]);
+        assert_eq!((s[1].szavak[0].kezdet_ms, s[1].szavak[0].veg_ms), (11_200, 11_600));
+        assert_eq!(s[1].szavak[1].veg_ms, 12_500);
     }
 }

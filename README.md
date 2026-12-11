@@ -2,8 +2,8 @@
 
 Hang- és videófájlok átírása szöveggé Macen és Windowson, a Whisper beszédfelismerővel. Két módja van:
 
-- **Helyben (a gépen)**: whisper.cpp, Macen az M1/M2/M3/M4 grafikus egységén, Windowson
-  (egyelőre) a processzoron, ami lassabb: ott a Gyors vagy a Közepes modell ajánlott. Nem kell internet
+- **Helyben (a gépen)**: whisper.cpp, Macen az M1/M2/M3/M4 grafikus egységén, Windowson a
+  videókártyán (Vulkan: NVIDIA, AMD, Intel), videókártya nélkül a processzoron. Nem kell internet
   (a modell első letöltése után), nincs előfizetés, és a felvételeid nem kerülnek fel sehova.
 - **Groq (felhő)**: ugyanaz a Whisper modell a Groq szerverein, a saját API-kulcsoddal.
   Egy órás felvétel is pár másodperc alatt kész, és nagyon olcsó (van ingyenes keret is).
@@ -107,7 +107,10 @@ Az átírás után (vagy akár közben) a **▶ Lejátszás felirattal** gomb me
 böngésződben, és az átirat feliratként jelenik meg rajta, a lejátszással együtt haladva.
 Alatta látszik a teljes átirat: bármelyik mondatra kattintva oda ugrik a videó.
 
-- YouTube-videónál a YouTube saját lejátszója szól, a felirat a program sajátja.
+- YouTube-videónál a YouTube saját lejátszója szól, a felirat a program sajátja (a YouTube
+  saját feliratát a lejátszó kikapcsolja, hogy ne legyen kettő).
+- **Szókiemelés**: a feliratban az éppen elhangzó szó sárga kiemelést kap (karaoke-szerűen).
+  A gépen futó és a Groqos átírásnál is működik, a lefordított feliratnál nem. Kikapcsolható.
 - Saját fájlnál (mp4, mov, m4a, mp3, wav…) a böngésző játssza le, ugrálható.
 - A **Teljes képernyő felirattal** gombbal teljes képernyőn is látszik a felirat.
   (A lejátszók saját teljes képernyős gombja eltakarná.)
@@ -157,10 +160,17 @@ Saját Macen is lefordítható, ha telepítve van a Rust és a CMake:
 sh app-keszites.sh
 ```
 
-Windowson a Rust, a CMake, a Visual Studio C++ fordítója (Build Tools) és az LLVM kell, utána:
+Windowson a Rust, a CMake, a Ninja, a Visual Studio C++ fordítója a hozzá tartozó Clanggel
+(Build Tools, „C++ Clang tools”), az LLVM és a Vulkan SDK kell. A Visual Studio fejlesztői
+parancssorában:
 ```
 set GGML_NATIVE=OFF
+set CC=clang-cl
+set CXX=clang-cl
+set CXXFLAGS=/EHsc
+set CMAKE_GENERATOR=Ninja
 cargo build --release
 ```
+(az MSVC-vel fordított whisper.cpp a processzoron 10–18-szor lassabb, ezért kell a clang-cl).
 (a `GGML_NATIVE=OFF` nélkül a program csak a fordítógép processzorán biztosan fut, másikon összeomolhat).
 A kész program: `target\release\hangatiro.exe`.
